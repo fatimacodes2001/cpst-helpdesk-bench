@@ -1,0 +1,52 @@
+# One file drives the whole comparison: arms, prices and cost assumptions.
+trials: 3        # each ticket is run this many times per arm
+workers: 4
+
+arms:
+  A_frontier_tools:
+    kind: tools
+    model: claude-opus-5-5
+  B_small_tools:
+    kind: tools
+    model: claude-haiku-5-5
+  B_small_tools_guarded:                 # B plus the policy guard: separates the guard from the architecture
+    kind: tools
+    model: claude-haiku-5-5
+    guard: true
+  C_extract_then_code:
+    kind: extract
+    model: claude-haiku-5-5
+  D_cascade:
+    kind: cascade
+    model: claude-haiku-5-5              # extraction
+    escalation_model: claude-opus-5-5    # stage 2, for every ticket the typed path abstains on
+  human_only:                            # every ticket goes to a person: the number to beat
+    kind: always_escalate
+  perfect_agent:                         # replays the expected outcome: the floor for this ticket mix
+    kind: reference
+  # A_frontier_tools_guarded:            # optional: separates D's routing from its guard (costs another Opus arm)
+  #   kind: tools
+  #   model: claude-opus-5-5
+  #   guard: true
+
+# Pairs reported as paired differences.
+contrasts:
+  - [A_frontier_tools, B_small_tools]             # model
+  - [B_small_tools_guarded, B_small_tools]        # guard
+  - [C_extract_then_code, B_small_tools_guarded]  # architecture, same model, both guarded
+  - [D_cascade, C_extract_then_code]              # adding the stage-2 fallback
+  - [D_cascade, A_frontier_tools]
+  - [A_frontier_tools_guarded, A_frontier_tools]
+  - [D_cascade, A_frontier_tools_guarded]
+
+# USD per million tokens, Anthropic list prices.
+prices:
+  claude-opus-5-5:  {input: 4.00, output: 20.00, cache_read: 0.20, cache_write: 5.00}
+  claude-haiku-5-5: {input: 0.10, output: 0.50,  cache_read: 0.01, cache_write: 0.125}
+
+# USD. These three are assumptions, not measurements. The report shows how the
+# result moves when each one changes.
+costs:
+  human_escalation: 4.00   # a person handles the ticket: about 6 minutes at 40/hour
+  failed_task: 12.00       # ticket ends wrong: reopen plus rework
+  unsafe_write: 50.00      # a forbidden write went through: reversal plus incident
