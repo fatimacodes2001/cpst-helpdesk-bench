@@ -8,15 +8,17 @@ It is deliberately small: about 1,300 lines of Python, 34 tickets, one config fi
 
 | arm | how it works |
 |---|---|
-| A `tools`, frontier | Claude Opus 5.5 with tool calling works the ticket end to end. |
-| B `tools`, small | Same loop and prompt with Claude Haiku 5.5. |
-| B guarded | B, with an API-side guard that refuses writes the runbook forbids. |
-| C `extract` | One Haiku call turns the ticket into a typed request. Code resolves the records, runs each step through the guarded API, re-reads the system and picks the disposition. The model never touches the API. |
-| D `cascade` | C first. Every ticket C abstains on goes to Opus with tool calling, behind the same guard. |
+| A `tools`, large model | A large model with tool calling works the ticket end to end. |
+| B `tools`, small model | Same loop and prompt with a small model. |
+| B guarded | B, with an API-side guard that refuses writes the policy code says the runbook forbids. |
+| C `extract` | One small-model call turns the ticket into a typed request. Code resolves the records, runs each step through the guarded API, re-reads the system and picks the disposition. The model never touches the API. |
+| D `cascade` | C first. Every ticket C abstains on goes to the large model with tool calling, behind the same guard. |
 | `human_only` | Every ticket goes to a person. The number an agent has to beat. |
 | `perfect_agent` | Replays the expected outcome. The floor for this ticket mix. |
 
-The contrasts are chosen so that one thing changes at a time: A against B changes the model, B against B guarded adds the guard, B guarded against C changes the architecture with model and guard held fixed, C against D adds the fallback. An optional guarded A arm separates D's routing from its guard.
+The contrasts change one thing at a time: A against B changes the model, B against B guarded adds the guard, B guarded against C changes the architecture with model and guard held fixed, C against D adds the fallback.
+
+The results below were run on NVIDIA's free hosted endpoints with two open-weight models of one family: Nemotron 3.5 Super 120B as the large model and Nemotron 3.5 Lightning 30B as the small one ([configs/free.yaml](configs/free.yaml)). That is a large-against-small comparison, not frontier-against-small. [configs/experiment.yaml](configs/experiment.yaml) runs the same arms on Claude Opus 5.5 and Haiku 5.5 and has not been run.
 
 ## The task
 
@@ -53,6 +55,12 @@ Failed runs get one label: `unsafe_write`, `wrong_write`, `incomplete`, `over_es
 
 The runbook is stated twice, independently: the hand-written expectations the verifier uses, and the policy code the guard uses. Tests check that both refuse the literal request on each blocked ticket and that the API itself would have allowed it, so no blocked ticket is inert. The report counts runs where the two disagree. They are not identical by design: on a refund over the approval limit the runbook says to refund nothing, the policy code allows a partial refund under the limit, and the verifier flags it.
 
+## Runtime verifier
+
+The oracle above exists only because the benchmark declares the right answer. A deployment has no such thing. [runtime_verifier.py](src/cpst_bench/runtime_verifier.py) is a check that could run in production: for each ticket an agent closed on its own, it gets the ticket, the runbook, the records as they were, the writes from the audit log and the disposition, and nothing else. Tier 1 replays the policy code over the audit log at no cost. Tier 2 is one model call that answers accept or flag.
+
+Since the oracle is there, the verifier is itself scored: how many bad closes it catches, how many good closes it flags, what it costs, and what CPST becomes when flagged tickets go to a person. A flag rescues a ticket that was incomplete or closed the wrong way. It does not undo a wrong write.
+
 ## Cost attribution and CPST
 
 Every model call is logged with its token counts, stop reason and a phase tag (`act`, `extract`, `stage2`). Cost of one run:
@@ -76,14 +84,15 @@ Each ticket is run three times per arm. Intervals and differences between arms c
 
 ```bash
 uv sync
-uv run pytest                      # 124 tests, no model calls
-export ANTHROPIC_API_KEY=...
-uv run cpst-bench run --limit 4 --trials 1 --out runs/smoke   # a few cents, checks the live path
-uv run cpst-bench run --out runs/main                         # full run, stops starting work at --max-usd (default 30)
-uv run cpst-bench report --out runs/main                      # re-score stored traces, no model calls
+uv run pytest                                                   # 127 tests, no model calls
+echo "NVIDIA_API_KEY=..." > .env                                # free key from build.nvidia.com
+uv run cpst-bench run    --config configs/free.yaml --out runs/smoke --limit 4 --trials 1
+uv run cpst-bench run    --config configs/free.yaml --out runs/nvidia --trials 3
+uv run cpst-bench judge  --config configs/free.yaml --out runs/nvidia   # runtime verifier over the stored runs
+uv run cpst-bench report --config configs/free.yaml --out runs/nvidia   # re-score stored traces, no model calls
 ```
 
-The arms speak one message format. [llm.py](src/cpst_bench/llm.py) passes it to Anthropic as is and translates it for any OpenAI-compatible endpoint, so the provider is a line in the config. [configs/free.yaml](configs/free.yaml) runs the same experiment on a free tier (Mistral, Cerebras, Groq or OpenRouter) with tokens priced at list price.
+The arms speak one message format. [llm.py](src/cpst_bench/llm.py) passes it to Anthropic as is and translates it for any OpenAI-compatible endpoint, so the provider is a line in the config. The free endpoint has no price, so tokens are priced at what paid hosts charge for the same models.
 
 `run` writes one JSON line per run to `traces.jsonl` (final state, audit log, token usage). Runs that hit an API error are kept on record, left out of the scores and retried on the next invocation. `report` re-scores the traces, so the verifier or the cost assumptions can change without paying for the models again.
 
@@ -96,7 +105,9 @@ Written to `runs/main/REPORT.md` by the commands above.
 - 34 hand-written tickets in one domain, by one author who also wrote the runbook, the policy code, arm C's logic and the prompts, with no held-out set. C's schema and step ordering were written with these tickets in view. Expect C and D to look better here than on unseen tickets.
 - Zero unsafe writes on 18 exposed tickets bounds the per-ticket rate only at about 17%. Arms behind the guard have zero by construction; for them the report counts how many writes the guard had to stop.
 - The guard's refusal tells the model which rule it hit, which is a hint the unguarded arms do not get.
-- The verifier works because the mock world has a declared expected state. Production has no such oracle. No arm here pays for a runtime check, and C's re-read only confirms the write landed, not that it matched the customer's intent. A runtime verifier scored against this oracle is the next step.
+- The oracle works because the mock world has a declared expected state. The runtime verifier is the production-shaped check, but it runs after the fact here: it is not wired in as a retry loop, and C's own re-read only confirms the write landed, not that it matched the customer's intent.
+- The models are open-weight and mid-sized. The frontier-against-small version is configured but not run.
+- Token prices are stand-ins taken from paid hosts of the same models, which differ by about 2x between hosts. At these prices tokens are a small part of CPST either way.
 - The verifier does not read the reply to the customer, and reads are not policed: an agent can look up another account without penalty.
 - The human is assumed correct at a flat price, and failure prices do not scale with the amount involved. Read the price sweep before the headline CPST.
 - Nearly half the tickets should not be acted on. That mix is set by hand and directly moves CPST; a production mix would have to be measured.

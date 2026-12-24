@@ -4,14 +4,14 @@
 # Other OpenAI-compatible hosts work the same way: add a provider entry and point the arms at it.
 #   uv run cpst-bench models --config configs/free.yaml --provider nvidia     lists model ids
 trials: 1
-workers: 2       # the free endpoint queues parallel requests
+workers: 4       # the free endpoint is rate limited to about 40 requests a minute
 
 providers:
   nvidia:
     kind: openai_compatible
     base_url: https://integrate.api.nvidia.com/v1
     api_key_env: NVIDIA_API_KEY
-    rpm: 30
+    rpm: 38
     structured: tool       # extraction as a forced tool call; constrained JSON times out on this host
     max_tokens: 4096
     timeout: 90
