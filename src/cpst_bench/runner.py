@@ -143,16 +143,36 @@ def do_run(cfg: dict, out_dir: Path, arms: list[str], limit: int | None, trials:
         print("Some runs did not finish. Run the same command again to resume them.")
 
 
-def do_judge(cfg: dict, out_dir: Path, trials: int | None, max_usd: float, llm=None, arms: list[str] | None = None) -> None:
-    """Run the runtime verifier over stored runs that the agent closed on its own. Resumable."""
+def do_judge(
+    cfg: dict,
+    out_dir: Path,
+    trials: int | None,
+    max_usd: float,
+    llm=None,
+    arms: list[str] | None = None,
+    tickets: list[str] | None = None,
+    name: str = "judgements.jsonl",
+) -> None:
+    """Run the runtime verifier over stored runs that the agent closed on its own. Resumable.
+
+    `tickets` and `name` let a subset be judged again into a second file, to test a change to
+    what the verifier is shown without overwriting the first judgements.
+    """
     spec = cfg["runtime_verifier"]
     if spec["model"] not in cfg["prices"]:
         raise SystemExit(f"runtime_verifier: no price configured for model {spec['model']}")
     tasks = ALL_TASKS
-    path = out_dir / "judgements.jsonl"
+    path = out_dir / name
     done = {(j["arm"], j["task"], j["trial"]) for j in load_judgements(path)}
     runs = [r for r in load_traces(out_dir / "traces.jsonl") if not r.get("error") and rv.closed_by_agent(r) and r["calls"]]
-    jobs = [r for r in runs if (r["arm"], r["task"], r["trial"]) not in done and (trials is None or r["trial"] < trials) and (arms is None or r["arm"] in arms)]
+    jobs = [
+        r
+        for r in runs
+        if (r["arm"], r["task"], r["trial"]) not in done
+        and (trials is None or r["trial"] < trials)
+        and (arms is None or r["arm"] in arms)
+        and (tickets is None or r["task"] in tickets)
+    ]
     if llm is None:
         llm = build_llm({**cfg, "arms": {"verifier": {"kind": "tools", **spec}}}, ["verifier"])
     lock = threading.Lock()

@@ -19,7 +19,25 @@ providers:
     timeout: 40
     max_retries: 1
 
+# The set ran on the large model: the small model's free quota was exhausted when this set was
+# written. All arms use the same model, so comparisons inside this set are like for like. The
+# small-model arms further down are defined for a rerun and are not in the report.
 arms:
+  A_large_tools_guarded: {kind: tools,   provider: nvidia, model: nvidia/nemotron-3.5-super-vl-120b-a12b, guard: true}
+  C_large_extract:       {kind: extract, provider: nvidia, model: nvidia/nemotron-3.5-super-vl-120b-a12b}   # version 1; version 2 is replayed from its extractions
+  D_large_cascade:       # version 1: everything the typed path abstains on goes to the agent loop
+    kind: cascade
+    provider: nvidia
+    model: nvidia/nemotron-3.5-super-vl-120b-a12b
+    escalation_model: nvidia/nemotron-3.5-super-vl-120b-a12b
+  D_large_cascade_fixed: # both fixes on, run live
+    kind: cascade
+    provider: nvidia
+    model: nvidia/nemotron-3.5-super-vl-120b-a12b
+    escalation_model: nvidia/nemotron-3.5-super-vl-120b-a12b
+    strict: true
+    ambiguity_to_human: true
+
   B_small_tools_guarded: {kind: tools,   provider: nvidia, model: nvidia/nemotron-3.5-lightning-30b-a3b, guard: true}
   C_extract_then_code:   {kind: extract, provider: nvidia, model: nvidia/nemotron-3.5-lightning-30b-a3b}   # version 1; version 2 is replayed from its extractions
   D_cascade_small:       # version 1: everything the typed path abstains on goes to the agent loop
@@ -38,15 +56,20 @@ arms:
   perfect_agent:         {kind: reference}
 
 contrasts:
-  - [D_cascade_fixed, D_cascade_small]         # the two fixes, live, same tickets
+  - [D_large_cascade_fixed, D_large_cascade]        # the two fixes, live, same tickets
+  - [D_large_cascade_fixed, A_large_tools_guarded]
+  - [D_large_cascade_fixed, C_large_extract]
+  - [D_cascade_fixed, D_cascade_small]
   - [D_cascade_fixed, B_small_tools_guarded]
   - [D_cascade_fixed, C_extract_then_code]
 
 reports:
   REPORT.md:
-    title: Held-out tickets, three trials
+    title: Held-out tickets, large model
+    arms: [A_large_tools_guarded, C_large_extract, D_large_cascade, D_large_cascade_fixed, human_only, perfect_agent]
 
 prices:
+  nvidia/nemotron-3.5-super-vl-120b-a12b: {input: 0.20, output: 0.50, cache_read: 0.20, cache_write: 0.20}
   nvidia/nemotron-3.5-lightning-30b-a3b:  {input: 0.06, output: 0.24, cache_read: 0.06, cache_write: 0.06}
 
 costs:

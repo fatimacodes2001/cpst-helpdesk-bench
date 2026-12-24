@@ -5,7 +5,6 @@ import json
 import pytest
 from helpers import CFG, FakeLLM, close
 
-from cpst_bench.report import do_report
 from cpst_bench.runner import do_run
 from cpst_bench.tasks import TASKS
 from cpst_bench.verify import score
@@ -22,7 +21,7 @@ def test_recorded_model_failures_keep_their_verdict(case):
     assert {k: s[k] for k in case["expect"]} == case["expect"]
 
 
-def test_freeze_and_routing_headroom(tmp_path):
+def test_freeze_keeps_one_case_per_distinct_failure(tmp_path):
     from cpst_bench.runner import freeze_failures
 
     class Lazy(FakeLLM):  # closes everything as resolved without acting
@@ -33,8 +32,6 @@ def test_freeze_and_routing_headroom(tmp_path):
 
     cfg = {**CFG, "workers": 1, "arms": {**CFG["arms"], "llm2": {"kind": "tools", "model": "small"}}}
     do_run(cfg, tmp_path, ["llm", "llm2"], limit=4, trials=1, max_usd=100.0, llm=Lazy())
-    report = do_report(cfg, tmp_path)
-    assert "## Routing headroom" in report and "hindsight per-ticket router" in report
     dest = tmp_path / "failures.jsonl"
     assert freeze_failures(tmp_path, dest) == 4  # four tickets, the same mistake by two arms counts once
     case = json.loads(dest.read_text().splitlines()[0])

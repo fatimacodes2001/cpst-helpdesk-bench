@@ -29,6 +29,8 @@ def main() -> None:
     parser.add_argument("--limit", type=int, help="only the first N tickets")
     parser.add_argument("--trials", type=int)
     parser.add_argument("--workers", type=int, help="parallel requests, overrides the config")
+    parser.add_argument("--tickets", help="for `judge`: comma separated ticket ids to judge")
+    parser.add_argument("--judgements", default="judgements.jsonl", help="for `judge`: file to write, to re-judge a subset without overwriting")
     parser.add_argument("--max-usd", type=float, default=30.0, help="stop starting new runs once model spend in this folder passes this")
     args = parser.parse_args()
     load_dotenv()
@@ -42,7 +44,15 @@ def main() -> None:
         dest = Path("tests/fixtures/recorded_failures.jsonl")
         print(f"{freeze_failures(Path(args.out), dest)} distinct failures written to {dest}")
     elif args.command == "judge":
-        do_judge(cfg, Path(args.out), args.trials, args.max_usd, arms=args.arms.split(",") if args.arms else None)
+        do_judge(
+            cfg,
+            Path(args.out),
+            args.trials,
+            args.max_usd,
+            arms=args.arms.split(",") if args.arms else None,
+            tickets=args.tickets.split(",") if args.tickets else None,
+            name=args.judgements,
+        )
         write_reports(cfg, Path(args.out))
     elif args.command == "run":
         arms = args.arms.split(",") if args.arms else list(cfg["arms"])
@@ -56,7 +66,9 @@ def write_reports(cfg: dict, out_dir: Path) -> None:
     """Write every report the config defines (one over all arms if it defines none) and print the first."""
     reports = cfg.get("reports") or {"REPORT.md": {}}
     for i, (name, spec) in enumerate(reports.items()):
-        text = do_report(cfg, out_dir, only=spec.get("arms"), max_trials=spec.get("trials"), name=name, title=spec.get("title", "Results"))
+        text = do_report(
+            cfg, out_dir, only=spec.get("arms"), max_trials=spec.get("trials"), name=name, title=spec.get("title", "Results"), full=spec.get("full", True)
+        )
         if i == 0:
             print(text)
         else:

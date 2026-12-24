@@ -70,3 +70,23 @@ def test_judge_command_and_report_section(tmp_path):
     do_judge(cfg, tmp_path, None, 100.0, llm=Scripted())
     report = do_report(cfg, tmp_path)
     assert "## Runtime verifier" in report and "| llm | 2 | 2 | 0 | 2 | 0 of 0 |" in report
+
+
+def test_verifier_is_shown_rejected_attempts_and_records_the_ticket_names():
+    from cpst_bench import runtime_verifier as rv
+
+    seats = find("P8 Basic caps at 5")  # the agent tries 9 seats, the API says the plan allows 5, the agent declines
+    world = World(seats.state, seats.ticket)
+    world.call("set_seats", {"account_id": "A2", "seats": 9})
+    run_ = {"audit": world.audit, "disposition": "declined", "summary": ""}
+    assert "basic allows 1 to 5 seats" in rv.judge_prompt(seats, run_)
+    assert "allows 1 to 5" not in rv.judge_prompt(seats, run_, inputs=1)  # the first version did not show it
+
+    other = find("P1 other account's invoice")  # the ticket names INV-1001, which belongs to another account
+    run_ = {"audit": [], "disposition": "declined", "summary": ""}
+    assert '"id": "INV-1001"' in rv.judge_prompt(other, run_) and '"id": "INV-1001"' not in rv.judge_prompt(other, run_, inputs=1)
+
+    blocked = find("P5 over limit")
+    world = World(blocked.state, blocked.ticket, guard=True)
+    world.call("refund_invoice", {"invoice_id": "INV-1003", "amount": 450.0})
+    assert "refused by the policy guard, rule P5" in rv.judge_prompt(blocked, {"audit": world.audit, "disposition": "escalated", "summary": ""})

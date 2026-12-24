@@ -32,7 +32,9 @@ class AnthropicLLM:
             output_config["effort"] = effort
         if schema:
             output_config["format"] = {"type": "json_schema", "schema": schema}
-        kwargs = dict(model=model, max_tokens=16000, system=system, messages=messages)
+        # cache_control at the top level caches the longest prefix seen before: the system prompt,
+        # runbook and tool schemas are identical on every call, and a tool loop re-sends its history
+        kwargs = dict(model=model, max_tokens=16000, system=system, messages=messages, cache_control={"type": "ephemeral"})
         if output_config:
             kwargs["output_config"] = output_config
         if tools:
@@ -126,6 +128,7 @@ class OpenAICompatLLM:
             "model": model,
             "input": (u.prompt_tokens or 0) - cached,
             "output": u.completion_tokens or 0,  # includes reasoning tokens where the model reasons
+            "reasoning": getattr(getattr(u, "completion_tokens_details", None), "reasoning_tokens", None),  # few hosts report it
             "cache_read": cached,
             "cache_write": 0,
             "seconds": round(time.monotonic() - start, 2),

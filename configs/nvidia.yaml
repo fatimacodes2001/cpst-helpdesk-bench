@@ -32,13 +32,12 @@ arms:
     model: nvidia/nemotron-3.5-lightning-30b-a3b
     escalation_model: nvidia/nemotron-3.5-lightning-30b-a3b
 
-  # Two options written after the first full run. The free quota ran out before they could run as
-  # arms, so the report measures both by replaying stored model outputs through the new code.
-  #   strict: true              version 2 of the typed path. It abstains when the extraction has a
-  #                             field the code would ignore, or asks for "the latest" of two
-  #                             invoices for the same amount.
-  #   ambiguity_to_human: true  cascade only. An unclear request goes to a person; only requests
-  #                             the code does not cover go to the agent loop.
+  # Options written after seeing runs. They are measured in the report by replaying stored model
+  # outputs through the new code, and two of them were run live on the held-out set.
+  #   strict: true              version 2 of the typed path (same as typed_version: 2)
+  #   typed_version: 3          version 3
+  #   ambiguity_to_human: true  cascade only: an unclear request goes to a person, and only
+  #                             requests the code does not cover go to the agent loop
 
   # The same three architectures on a second small model.
   B_glm_tools:           {kind: tools,   provider: nvidia, model: z-ai/glm-5.3-flash}
@@ -62,9 +61,11 @@ reports:
     title: Results, three trials
     arms: [A_large_tools, B_small_tools, B_small_tools_guarded, C_extract_then_code, D_cascade_small, human_only, perfect_agent]
   REPORT-second-model.md:
+    full: false   # as-run tables only; the pooled estimate for this model is in REPORT.md
     title: The same architectures on a second small model, three trials
     arms: [B_small_tools, C_extract_then_code, D_cascade_small, B_glm_tools, C_glm_extract, D_glm_cascade, human_only, perfect_agent]
   REPORT-large-fallback.md:
+    full: false
     title: Cascade with the large model as fallback, two trials
     trials: 2
     arms: [A_large_tools, B_small_tools, B_small_tools_guarded, C_extract_then_code, D_cascade, human_only, perfect_agent]
@@ -103,9 +104,10 @@ prices:
 # A cost projection only: outcomes on these models were not measured.
 price_scenarios:
   reference_arm: B_small_tools
+  lever_arms: [B_small_tools, D_cascade_small]
   models:
-    Claude Sonnet 5.5: {input: 2.00, output: 10.00}
-    Claude Opus 5.5:   {input: 4.00, output: 20.00}
+    Claude Sonnet 5.5: {input: 2.00, output: 10.00, cache_read: 0.10}
+    Claude Opus 5.5:   {input: 4.00, output: 20.00, cache_read: 0.20}
 
 # USD. These three are assumptions, not measurements. The report shows how the result moves
 # when each one changes.

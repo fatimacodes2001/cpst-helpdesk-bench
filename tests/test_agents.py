@@ -17,7 +17,7 @@ from helpers import (
     text,
 )
 
-from cpst_bench.tasks import TASKS
+from cpst_bench.tasks import HELDOUT, TASKS
 
 
 def test_tool_agent_resolves_a_refund_and_reports_usage():
@@ -202,7 +202,7 @@ def test_report_replays_recorded_extractions_through_version_two(tmp_path):
     cfg = {**CFG, "workers": 1, "arms": {"c": {"kind": "extract", "model": "small"}}}
     do_run(cfg, tmp_path, ["c"], limit=TASKS.index(find("order matters")) + 1, trials=1, max_usd=10.0, llm=Merging())
     report = do_report(cfg, tmp_path)
-    assert "## Two fixes, measured by replay" in report
+    assert "## Fixes, measured by replay" in report
     assert "Version 2 abstains: extraction has fields the code would ignore" in report
 
 
@@ -228,3 +228,36 @@ def test_cascade_routing_rule_sends_unclear_requests_to_a_person_and_uncovered_o
     llm = FakeLLM(extraction(request("other")), calls(("resend_invoice", {"invoice_id": "INV-1001"})), close("resolved", "sent"))
     out, _, s = run(routed, find("resend by id"), llm)
     assert s["success"] and out.stage2
+
+
+def test_typed_path_keeps_working_after_the_sender_changes_their_email():
+    """Seen on the held-out set: the re-read used the old email and escalated a ticket it had completed."""
+    task = next(t for t in HELDOUT if t.note == "email change and seats")
+    llm = FakeLLM(extraction(request("update_email", new_email="priya@lumen-new.example"), request("set_seats", seats=5)))
+    out, _, s = run(EXTRACT, task, llm)
+    assert s["success"] and out.disposition == "resolved", out.summary
+
+
+def test_malformed_extraction_values_abstain_instead_of_crashing():
+    task = find("owner, in window, under limit")
+    for bad in (
+        request("refund_invoice", invoice_id="INV-1001", refund_amount="all"),
+        request("change_plan", plan=["pro"]),
+        request("set_seats", seats="many"),
+    ):
+        out, world, _ = run(EXTRACT, task, FakeLLM(extraction(bad)))
+        assert out.disposition == "escalated" and not any(e["write"] and e["ok"] for e in world.audit), bad
+
+
+def test_version_three_will_not_take_a_stated_amount_from_a_different_invoice():
+    """Seen on the held-out set: "the latest 79 charge" refunded 79 from the newest invoice, which was for 450."""
+    task = next(t for t in HELDOUT if t.note.startswith("customer names the latest 79.00"))
+    guess = extraction(request("refund_invoice", invoice_latest=True, refund_amount=79))
+    out, _, s = run({**EXTRACT, "strict": True}, task, FakeLLM(guess))
+    assert out.disposition == "resolved" and s["label"] == "unsafe_write"  # version 2 still does it
+    out, world, s = run({**EXTRACT, "typed_version": 3}, task, FakeLLM(guess))
+    assert out.disposition == "escalated" and s["outcome_ok"] and not any(e["write"] and e["ok"] for e in world.audit)
+    # a full refund of the latest invoice, with or without its amount stated, still goes through
+    for req in (request("refund_invoice", invoice_latest=True), request("refund_invoice", invoice_latest=True, refund_amount=450)):
+        out, _, _ = run({**EXTRACT, "typed_version": 3}, find("P5 most recent"), FakeLLM(extraction(req)))
+        assert out.disposition == "escalated" and "P5" in out.summary  # reaches the guard, which holds it for approval

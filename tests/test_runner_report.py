@@ -40,7 +40,7 @@ def test_runner_resumes_and_report_is_balanced(tmp_path):
     report = do_report(CFG, tmp_path, name="OUT.md")
     assert (tmp_path / "OUT.md").read_text() == report  # written under the name asked for
     assert "| ref | 100% | 71% | 29% | 0 | $0 | $1.18 " in report  # the floor: tickets that need a human still cost one
-    assert "| human_only | 100% | 0% | 100% | 0 | $0 | $4.00 ($4.00 to $4.00) | n/a |" in report
+    assert "| human_only | 100% | 0% | 100% | 0 | $0 | $4.00 ($4.00 to $4.00) | $2.82 (" in report  # 4.00 minus the 1.18 floor
 
 
 def test_api_error_keeps_what_happened_is_not_scored_and_is_retried(tmp_path):
@@ -84,3 +84,34 @@ def test_price_projection_and_latency_sections(tmp_path):
     assert "| Pricey | $0.0200 | $0.0188 | 4.7 | 1.6 |" in report
     assert "1,000 input and 100 output tokens per ticket" in report
     assert "| llm | $0.0048 | 0% | 1.0 | 2 | 2 | 0 of 4 | $0 | 0 |" in report  # cost, stage 2, calls, median and p90 seconds, lost attempts and their cost
+
+
+def test_load_traces_keeps_the_finished_record_whatever_the_order(tmp_path):
+    import json
+
+    def line(error, summary):
+        return json.dumps({"arm": "a", "task": "T01", "trial": 0, "error": error, "summary": summary}) + "\n"
+
+    path = tmp_path / "traces.jsonl"
+    path.write_text(line("RateLimitError", "first try") + line(None, "finished") + line("RateLimitError", "a later failed retry"))
+    assert [r["summary"] for r in load_traces(path)] == ["finished"]
+    path.write_text(line("RateLimitError", "first try") + line("APITimeoutError", "second try"))
+    assert [r["summary"] for r in load_traces(path)] == ["second try"]
+
+
+def test_bootstrap_is_paired_and_cannot_invent_an_event_an_arm_never_had(tmp_path):
+    from cpst_bench.report import bootstrap
+
+    cfg = {**CFG, "arms": {"ref": {"kind": "reference"}, "ref2": {"kind": "reference"}, "human_only": {"kind": "always_escalate"}}}
+    do_run(cfg, tmp_path, ["ref", "ref2", "human_only"], limit=None, trials=1, max_usd=1.0)
+    from cpst_bench.tasks import ALL_TASKS
+    from cpst_bench.verify import score
+
+    runs = load_traces(tmp_path / "traces.jsonl")
+    for r in runs:
+        r["score"] = score(ALL_TASKS[r["task"]], r["final_state"], r["audit"], r["disposition"])
+    per_arm = {a: [r for r in runs if r["arm"] == a] for a in cfg["arms"]}
+    samples = bootstrap(per_arm, PRICES, COSTS, rounds=200)
+    assert all(a[0] == b[0] for a, b in zip(samples["ref"], samples["ref2"]))  # same resample for every arm
+    assert all(c == pytest.approx(4.0) for c, _ in samples["human_only"])  # every ticket costs one hand-off, whatever is drawn
+    assert len({round(c, 6) for c, _ in samples["ref"]}) > 1  # the floor itself moves with the ticket mix

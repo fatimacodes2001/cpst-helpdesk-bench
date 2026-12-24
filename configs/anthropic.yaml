@@ -1,6 +1,7 @@
 # The frontier-against-small version of the experiment: Claude Opus 5.5 and Claude Haiku 5.5.
-# NOT RUN. It needs ANTHROPIC_API_KEY in .env; by the list prices below one trial is a few USD,
-# almost all of it the Opus arm.
+# NOT RUN. It needs ANTHROPIC_API_KEY in .env. At the token volumes measured on the open-weight
+# models, one trial is about 1.60 USD at the list prices below, almost all of it the Opus arm.
+# Prompt caching is on for this provider, and the typed path runs with all three fixes.
 #
 #   uv run cpst-bench run --config configs/anthropic.yaml --out runs/anthropic
 trials: 3        # each ticket is run this many times per arm
@@ -20,12 +21,12 @@ arms:
   C_extract_then_code:
     kind: extract
     model: claude-haiku-5-5
-    strict: true                         # version 2 of the typed path
+    typed_version: 3                     # the typed path with all three fixes
   D_cascade:
     kind: cascade
     model: claude-haiku-5-5              # extraction
     escalation_model: claude-opus-5-5    # stage 2, for requests the code does not cover
-    strict: true
+    typed_version: 3
     ambiguity_to_human: true             # an unclear request goes to a person, not to stage 2
   human_only:                            # every ticket goes to a person: the number to beat
     kind: always_escalate

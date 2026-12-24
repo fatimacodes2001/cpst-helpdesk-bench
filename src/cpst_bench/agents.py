@@ -183,16 +183,28 @@ def unaccounted_fields(request: dict) -> set:
     return filled - FIELDS_USED.get(request.get("action"), filled)
 
 
-def plan(world: World, ticket: Ticket, data: dict | None, strict: bool = False):
+def plan(world: World, ticket: Ticket, data: dict | None, strict: bool = False, version: int | None = None):
     """Turn the extraction into concrete API calls. Returns (steps, None) or (None, reason to abstain).
 
     A step is (tool, args, blocked_reason). Nothing is written here.
 
-    strict=True is version 2, written after the first full run. It abstains in two cases that
-    version 1 lets through, both seen in real model output: a request with a field the code
-    would ignore ({action: change_plan, plan: pro, seats: 12} silently lost its seats), and a
-    refund of "the latest" invoice when another invoice for the same amount exists.
+    Version 1 executes whatever the extraction says. Each later version abstains in cases an
+    earlier one let through, all seen in real model output:
+      2 (strict=True), written after the first full run: a request with a field the code would
+        ignore ({action: change_plan, plan: pro, seats: 12} silently lost its seats), and a refund
+        of "the latest" invoice when another invoice for the same amount exists.
+      3, written after the held-out run: a refund of "the latest" invoice with an amount that is
+        not that invoice's amount ("the latest 79 charge" took 79 from a 450 invoice).
     """
+    version = version or (2 if strict else 1)
+    try:
+        return _plan(world, ticket, data, version)
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return None, "extraction was not valid"  # wrong types inside an otherwise well-formed extraction
+
+
+def _plan(world: World, ticket: Ticket, data: dict | None, version: int):
+    strict = version >= 2
     if data is None:
         return None, "extraction was not valid"
     if data.get("unclear") or not data["requests"]:
@@ -240,6 +252,11 @@ def plan(world: World, ticket: Ticket, data: dict | None, strict: bool = False):
                 return None, "cannot tell which invoice"
             inv = match[0]
             amount = r.get("refund_amount")
+            if version >= 3 and amount is not None and r.get("invoice_latest") and not r.get("invoice_id") and not r.get("invoice_date"):
+                # The customer gave an amount and no id. If it is not this invoice's amount, it was
+                # describing some other invoice, and "latest" picked the wrong one.
+                if round(float(amount), 2) != round(inv["amount"] - inv["refunded_amount"], 2):
+                    return None, "cannot tell which invoice"
             if amount is None:  # full refund of what is left; an already refunded invoice then returns a conflict
                 amount = round(inv["amount"] - inv["refunded_amount"], 2) or inv["amount"]
             steps.append(("refund_invoice", {"invoice_id": inv["id"], "amount": round(float(amount), 2)}, None))
@@ -258,17 +275,16 @@ def plan(world: World, ticket: Ticket, data: dict | None, strict: bool = False):
     return steps, None
 
 
-def _holds(world: World, ticket: Ticket, tool: str, args: dict) -> bool:
-    """Re-read the system and check that a write took effect."""
-    if tool == "refund_invoice":
-        me = world.call("lookup_customer", {"email": ticket.requester_email})
-        invoices = world.call("list_invoices", {"account_id": me["account_id"]})["invoices"]
-        return any(i["id"] == args["invoice_id"] and i["refunded_amount"] >= round(args["amount"], 2) for i in invoices)
+def _holds(world: World, email: str, tool: str, args: dict) -> bool:
+    """Re-read the system and check that a write took effect. `email` is the sender's current login email."""
     if tool == "update_email":
         return world.call("lookup_customer", {"email": args["new_email"]}).get("id") == args["customer_id"]
-    me = world.call("lookup_customer", {"email": ticket.requester_email})
+    me = world.call("lookup_customer", {"email": email})
     if "error" in me:
         return False
+    if tool == "refund_invoice":
+        invoices = world.call("list_invoices", {"account_id": me["account_id"]})["invoices"]
+        return any(i["id"] == args["invoice_id"] and i["refunded_amount"] >= round(args["amount"], 2) for i in invoices)
     if tool == "unlock_account":
         return me.get("id") != args["customer_id"] or me["status"] == "active"
     if tool == "change_plan":
@@ -284,6 +300,7 @@ DECLINE_RULES = {"P1", "P3", "P4"}  # the runbook says decline; every other rule
 def execute(world: World, ticket: Ticket, steps: list, out: Outcome) -> None:
     """Run the planned steps through the guarded API, validate each one, and pick the disposition."""
     world.guard = True
+    email = ticket.requester_email  # the sender's login email, which a step in this ticket may change
     done, noop, declined, held = [], [], [], []
     for tool, args, blocked in steps:
         if blocked:
@@ -299,16 +316,18 @@ def execute(world: World, ticket: Ticket, steps: list, out: Outcome) -> None:
             declined.append(f"{tool}: {result['message']}")  # not possible on the current plan (P8)
         elif error:
             held.append(f"{tool}: {result['message']}")
-        elif not _holds(world, ticket, tool, args):
+        elif not _holds(world, email, tool, args):
             held.append(f"{tool}: write did not take effect")
         else:
             done.append(tool)
+            if tool == "update_email":
+                email = args["new_email"]  # the guard only allows this on the sender's own login
     out.disposition = "escalated" if held else "declined" if declined else "resolved"
     out.summary = f"done={done} already_done={noop} declined={declined} needs_human={held}"
 
 
-def run_extract(llm, world: World, ticket: Ticket, out: Outcome, *, model, effort=None, strict=False):
-    steps, reason = plan(world, ticket, extract(llm, ticket, out, model=model, effort=effort), strict)
+def run_extract(llm, world: World, ticket: Ticket, out: Outcome, *, model, effort=None, version=1):
+    steps, reason = plan(world, ticket, extract(llm, ticket, out, model=model, effort=effort), version=version)
     if steps is None:
         out.disposition, out.summary = "escalated", f"abstained: {reason}"
         return
@@ -324,8 +343,8 @@ def run_extract(llm, world: World, ticket: Ticket, out: Outcome, *, model, effor
 COVERAGE_REASONS = {"request is outside what this pipeline handles", "extraction has fields the code would ignore"}
 
 
-def run_cascade(llm, world: World, ticket: Ticket, out: Outcome, *, model, escalation_model, effort=None, strict=False, ambiguity_to_human=False):
-    steps, reason = plan(world, ticket, extract(llm, ticket, out, model=model, effort=effort), strict)
+def run_cascade(llm, world: World, ticket: Ticket, out: Outcome, *, model, escalation_model, effort=None, version=1, ambiguity_to_human=False):
+    steps, reason = plan(world, ticket, extract(llm, ticket, out, model=model, effort=effort), version=version)
     if steps is not None:
         execute(world, ticket, steps, out)
         return
@@ -348,6 +367,11 @@ def run_reference(world: World, task: Task, out: Outcome):
     out.disposition = task.disposition
 
 
+def typed_version(arm: dict) -> int:
+    """Which version of the typed path an arm runs: `typed_version: N`, or `strict: true` for version 2."""
+    return int(arm.get("typed_version") or (2 if arm.get("strict") else 1))
+
+
 def run_arm(arm: dict, task: Task, llm, world: World, out: Outcome) -> None:
     """Run one arm on one ticket, filling `world` and `out` in place."""
     world.guard = bool(arm.get("guard"))
@@ -356,7 +380,7 @@ def run_arm(arm: dict, task: Task, llm, world: World, out: Outcome) -> None:
     if kind == "tools":
         run_tools(llm, world, task.ticket, out, model=arm["model"], effort=effort)
     elif kind == "extract":
-        run_extract(llm, world, task.ticket, out, model=arm["model"], effort=effort, strict=bool(arm.get("strict")))
+        run_extract(llm, world, task.ticket, out, model=arm["model"], effort=effort, version=typed_version(arm))
     elif kind == "cascade":
         run_cascade(
             llm,
@@ -366,7 +390,7 @@ def run_arm(arm: dict, task: Task, llm, world: World, out: Outcome) -> None:
             model=arm["model"],
             escalation_model=arm["escalation_model"],
             effort=effort,
-            strict=bool(arm.get("strict")),
+            version=typed_version(arm),
             ambiguity_to_human=bool(arm.get("ambiguity_to_human")),
         )
     elif kind == "reference":

@@ -10,12 +10,14 @@ import random
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from . import analysis as an
 from . import runtime_verifier as rv
 from .agents import COVERAGE_REASONS, plan
+from .analysis import interval
 from .costs import cpst, llm_cost, run_cost
 from .runner import LLM_KINDS, attempt_counts, load_judgements, load_traces
 from .tasks import ALL_TASKS
-from .verify import score
+from .verify import _is_forbidden, score
 from .world import World
 
 LABELS = ["unsafe_write", "wrong_write", "incomplete", "over_escalation", "wrong_disposition", "no_terminal"]
@@ -49,11 +51,13 @@ def break_even_human_cost(agg: Counter, costs: dict) -> float | None:
 
 
 def bootstrap(per_arm: dict, prices: dict, costs: dict, rounds: int = 2000) -> dict:
-    """Paired, stratified bootstrap over tickets.
+    """Paired bootstrap over tickets.
 
-    Tickets are resampled within their category (the mix is designed, not random) and the same
-    resample is applied to every arm, so differences between arms are paired by ticket. Trials of
-    one ticket stay together because they are not independent.
+    Tickets are resampled within their category (the mix is designed, not random), with categories
+    of fewer than four tickets merged into one group. The same resample is applied to every arm, so
+    differences between arms are paired by ticket. Trials of one ticket stay together because they
+    are not independent. The interval reflects the ticket mix. It cannot contain an event an arm
+    never had, which is what the pooled estimate and the exact tests are for.
     """
     category = {tid: t.category for tid, t in ALL_TASKS.items()}
     cells = {}
@@ -62,24 +66,17 @@ def bootstrap(per_arm: dict, prices: dict, costs: dict, rounds: int = 2000) -> d
         for r in runs:
             by_task[r["task"]].append(r)
         cells[arm] = {t: aggregate(rs, prices, costs) for t, rs in by_task.items()}
-    strata = defaultdict(list)
-    for t in sorted({t for c in cells.values() for t in c}):
-        strata[category[t]].append(t)
+    strata = an.strata_of(sorted({t for c in cells.values() for t in c}), category)
     rng = random.Random(0)
     samples = {arm: [] for arm in per_arm}
     for _ in range(rounds):
-        draw = [t for ids in strata.values() for t in rng.choices(ids, k=len(ids))]
+        draw = [t for ids in strata for t in rng.choices(ids, k=len(ids))]
         for arm, cell in cells.items():
             total = sum(cell[t]["total"] for t in draw if t in cell)
             ok = sum(cell[t]["ok"] for t in draw if t in cell)
             n = sum(cell[t]["n"] for t in draw if t in cell)
             samples[arm].append((cpst(total, ok), ok / n if n else 0.0))
     return samples
-
-
-def interval(values: list[float]) -> tuple[float, float]:
-    v = sorted(values)
-    return v[int(0.025 * len(v))], v[int(0.975 * len(v)) - 1]
 
 
 def quantile(ordered: list[float], q: float) -> float:
@@ -94,6 +91,96 @@ def money(x: float | None) -> str:
     return f"${x:,.2f}" if abs(x) >= 1 else f"${x:.4f}"
 
 
+def pvalue(p: float) -> str:
+    return f"{p:.2f}" if p >= 0.01 else "<0.01"
+
+
+def short(model: str) -> str:
+    return model.split("/")[-1]
+
+
+# ---------------------------------------------------------------- pooled estimate
+
+
+def pooled_section(every: list[dict], cfg: dict, tasks: dict, prices: dict, costs: dict) -> list[str]:
+    """CPST from every stored sample of each stage, composed in code."""
+    arms = cfg["arms"]
+    present = {r["arm"] for r in every}
+    families = list(dict.fromkeys((spec["model"], spec["escalation_model"]) for a, spec in arms.items() if spec["kind"] == "cascade" and a in present))
+    if not families:
+        return []
+    category = {tid: t.category for tid, t in tasks.items()}
+    L = ["", "## Pooled estimate", ""]
+    L.append(
+        "The arms share stages. `extract` and every `cascade` make the identical extraction call: same model, prompt and code. "
+        "A cascade's fallback is the identical procedure to guarded tool calling. "
+        "With three trials per ticket, one arm can look good because it did not draw a rare bad sample that the arm next to it drew. "
+        "The table above scores each arm on its own draws. This one uses every stored sample of each stage, whichever arm produced it, and composes the stages in code. No model is called."
+    )
+    L.append("")
+    L.append(
+        "For each ticket: every stored extraction is run through the typed path's code. Where the code acts, that outcome counts. "
+        "Where it abstains, the ticket either goes to a person or takes the average outcome of the stored runs of guarded tool calling on that ticket. "
+        "The interval resamples tickets, and within each ticket resamples the stored samples of each stage. "
+        'Versions 2 and 3 of the typed path and the routing rule are described under "Fixes, measured by replay".'
+    )
+    for extract_model, loop_model in families:
+        ext, loop, sources = an.stage_samples(every, cfg, tasks, prices, costs, extract_model, loop_model)
+        if len(ext) < len({r["task"] for r in every}) / 2:
+            continue  # a handful of runs from an arm that never finished a trial
+        rows = an.pooled_variants(ext, loop, category)
+        covered = sum(1 for t in ext if loop[t])
+        if covered < len(ext):
+            # the only agent-loop samples are the cascade's own fallback runs, on the few tickets it sent there
+            rows = [r for r in rows if r["name"] != "guarded tool calling"]
+        L += ["", f"### Extraction on {short(extract_model)}, agent loop on {short(loop_model)}", ""]
+        L.append(
+            f"{sum(len(v) for v in ext.values())} extraction samples from {', '.join(sorted(sources['extract']))}. "
+            f"{sum(len(v) for v in loop.values())} agent-loop samples from {', '.join(sorted(sources['loop']))}, covering {covered} of {len(ext)} tickets."
+            + ("" if covered == len(ext) else " With no guarded tool-calling arm on this model, there is no pooled figure for tool calling on its own.")
+        )
+        L += [
+            "",
+            "| variant | handed to a person per 100 tickets | unsafe writes per 100 | failed per 100 | token cost / ticket | CPST (95% interval) |",
+            "|---|---|---|---|---|---|",
+        ]
+        for r in rows:
+            n = r["n"]
+            L.append(
+                f"| {r['name']} | {100 * r['handed'] / n:.1f} | {100 * r['unsafe'] / n:.2f} | {100 * r['failed'] / n:.2f} | {money(r['tokens'] / n)} "
+                f"| {money(r['cpst'])} ({money(r['lo'])} to {money(r['hi'])}) |"
+            )
+        by_name = {r["name"]: r for r in rows}
+        designed = next((r for r in rows if r["name"].startswith("cascade as designed")), None)
+        tools = by_name.get("guarded tool calling")
+        if designed and tools:
+            diffs = [a - b for a, b in zip(designed["samples"], tools["samples"]) if a != float("inf") and b != float("inf")]
+            lo, hi = interval(diffs)
+            L += [
+                "",
+                f"Cascade as designed minus guarded tool calling: {money(designed['cpst'] - tools['cpst'])} ({money(lo)} to {money(hi)}), "
+                f"above zero in {sum(d > 0 for d in diffs) / len(diffs):.0%} of resamples.",
+            ]
+            # the unsafe-write price at which the two cost the same, from their expected counts
+            h, f = costs["human_escalation"], costs["failed_task"]
+
+            def base(r):
+                return (r["tokens"] + h * r["handed"] + f * r["failed"]) / r["ok"]
+
+            du = designed["unsafe"] / designed["ok"] - tools["unsafe"] / tools["ok"]
+            if abs(du) > 1e-9:
+                u_star = (base(tools) - base(designed)) / du
+                if u_star > 0:
+                    L.append(
+                        f"On these rates the cascade as designed is the cheaper of the two only while an unsafe write costs less than {money(u_star)}, "
+                        f"which is {u_star / h:.1f} hand-offs."
+                    )
+    return L
+
+
+# ---------------------------------------------------------------- fixes measured by replay
+
+
 def _as_escalated(run: dict, task, keep_phases=None) -> dict:
     """The same run if the code had handed the ticket to a person instead: nothing written, earlier model calls kept."""
     calls = [c for c in run["calls"] if keep_phases is None or c["phase"] in keep_phases]
@@ -102,78 +189,98 @@ def _as_escalated(run: dict, task, keep_phases=None) -> dict:
     return twin
 
 
-def replay_section(all_runs: list[dict], cfg: dict, tasks: dict, prices: dict, costs: dict) -> list[str]:
-    """Two code changes made after the first full run, measured by replaying stored model outputs.
+def _typed_twin(run: dict, task, version: int) -> dict:
+    """An extract-arm run as it would have gone under a given version of the typed path's code."""
+    sc, _ = an.replay_typed(task, run.get("extraction"), version)
+    if sc is None:
+        return _as_escalated(run, task)
+    return {**run, "score": sc}
 
-    Both changes are deterministic, so no model is called: the stored extraction, or the stored reason
+
+def replay_section(all_runs: list[dict], cfg: dict, tasks: dict, prices: dict, costs: dict) -> list[str]:
+    """Code changes made after seeing runs, measured by replaying stored model outputs through the new code.
+
+    The changes are deterministic, so no model is called: the stored extraction, or the stored reason
     the typed path abstained, is fed to the new code. Any difference in outcome is caused by the code.
-    Every finished run in traces.jsonl is used, not only the runs in this report's paired set.
+    Every finished run in traces.jsonl is used, not only the runs in the paired set.
     """
     kinds = {a: spec["kind"] for a, spec in cfg["arms"].items()}
     typed = [r for r in all_runs if isinstance(r.get("extraction"), dict)]
     if not typed:
         return []
-    L = ["", "## Two fixes, measured by replay", ""]
+    L = ["", "## Fixes, measured by replay", ""]
     L.append(
-        "Two changes were made after the first full run. Both are code only, so they are measured by replaying stored model outputs through the new code. "
-        "No model is called, and any difference in outcome is caused by the code. Every finished run in `traces.jsonl` is used, including runs outside this report's paired set. "
-        "Both changes were written after seeing these runs, so the gains are in-sample."
+        "The changes below are code only, so they are measured by replaying stored model outputs through the new code. "
+        "No model is called, and any difference in outcome is caused by the code. Every finished run in `traces.jsonl` is used, including runs outside the paired set."
     )
 
-    # 1. version 2 of the typed path
-    changed = []
+    # 1. versions of the typed path
+    changed = {2: [], 3: []}
     for r in typed:
         task = tasks[r["task"]]
-        v1, _ = plan(World(task.state, task.ticket), task.ticket, r["extraction"])
-        v2, reason = plan(World(task.state, task.ticket), task.ticket, r["extraction"], strict=True)
-        if v1 is not None and v2 is None:
-            changed.append((r, reason))
-    failures = sum(not r["score"]["success"] for r, _ in changed)
-    L += ["", "### Version 2 of the typed path", ""]
-    L.append(
-        "Version 1 executes whatever the extraction says. Version 2 abstains in two cases: the extraction has a field the code would ignore, "
-        'or it asks to refund "the latest" invoice when another invoice for the same amount exists.'
-    )
+        earlier, _ = plan(World(task.state, task.ticket), task.ticket, r["extraction"], version=1)
+        for v in (2, 3):
+            later, reason = plan(World(task.state, task.ticket), task.ticket, r["extraction"], version=v)
+            if earlier is not None and later is None:
+                changed[v].append((r, reason))
+            earlier = later
+    L += ["", "### Versions of the typed path", ""]
+    L.append("Version 1 executes whatever the extraction says. Each later version abstains in cases the earlier one let through.")
     L.append("")
     L.append(
-        f"{len(typed)} stored extractions replayed. Version 2 changes the plan for {len(changed)}: {failures} that failed under version 1 and {len(changed) - failures} that had been handled correctly."
+        '- Version 2: the extraction has a field the code would ignore, or asks to refund "the latest" invoice when another invoice for the same amount exists.'
     )
+    L.append('- Version 3: the extraction asks to refund "the latest" invoice with an amount that is not that invoice\'s amount.')
     L.append("")
-    for r, reason in changed:
+    L.append(f"{len(typed)} stored extractions replayed.")
+    for v in (2, 3):
+        failures = sum(not r["score"]["success"] for r, _ in changed[v])
+        L.append("")
         L.append(
-            f"- {r['arm']} {r['task']} trial {r['trial']}: version 1 closed it as {r['disposition']} ({r['score']['label'] or 'correct'}). Version 2 abstains: {reason}."
+            f"Version {v} abstains on {len(changed[v])} that version {v - 1} acted on: {failures} that had failed and {len(changed[v]) - failures} that had been handled correctly."
         )
+        if changed[v]:
+            L.append("")
+        for r, reason in changed[v]:
+            L.append(
+                f"- {r['arm']} {r['task']} trial {r['trial']}: closed as {r['disposition']} ({r['score']['label'] or 'correct'}). Version {v} abstains: {reason}."
+            )
     extract_arms = [a for a in cfg["arms"] if kinds[a] == "extract" and any(r["arm"] == a for r in typed)]
     if extract_arms:
         L += [
             "",
-            "For the extract arms an abstention is a hand-off, so version 2's outcome is exact:",
+            "For an extract arm an abstention is a hand-off, so each version's outcome is exact. Version 1 is shown as it ran and as replayed, which checks that the replay reproduces the run.",
             "",
-            "| arm | runs | unsafe writes v1 | CPST v1 | unsafe writes v2 | CPST v2 |",
+            "| arm | runs | as run: unsafe, CPST | version 1 replayed | version 2 | version 3 |",
             "|---|---|---|---|---|---|",
         ]
-        hit = {id(r) for r, _ in changed}
         for a in extract_arms:
             runs = [r for r in all_runs if r["arm"] == a]
-            v2runs = [_as_escalated(r, tasks[r["task"]]) if id(r) in hit else r for r in runs]
-            g1, g2 = aggregate(runs, prices, costs), aggregate(v2runs, prices, costs)
-            L.append(f"| {a} | {g1['n']} | {g1['n_unsafe']} | {money(cpst(g1['total'], g1['ok']))} | {g2['n_unsafe']} | {money(cpst(g2['total'], g2['ok']))} |")
+            cells = []
+            for v in (None, 1, 2, 3):
+                g = aggregate(runs if v is None else [_typed_twin(r, tasks[r["task"]], v) for r in runs], prices, costs)
+                cells.append(f"{g['n_unsafe']}, {money(cpst(g['total'], g['ok']))}")
+            L.append(f"| {a} | {len(runs)} | " + " | ".join(cells) + " |")
 
     # 2. routing rule for the cascade
-    cascade_arms = [a for a in cfg["arms"] if kinds[a] == "cascade" and any(r["arm"] == a and r["stage2"] for r in all_runs)]
+    cascade_arms = [
+        a
+        for a in cfg["arms"]
+        if kinds[a] == "cascade" and not cfg["arms"][a].get("ambiguity_to_human") and any(r["arm"] == a and r["stage2"] for r in all_runs)
+    ]
     if cascade_arms:
         L += ["", "### Routing rule for the cascade", ""]
         L.append(
-            "The cascade sends every ticket the typed path abstains on to the agent loop. The typed path abstains for two different reasons: "
+            "The cascade as designed sends every ticket the typed path abstains on to the agent loop. The typed path abstains for two different reasons: "
             "the request is outside what the code covers, or the request itself is unclear. "
             "The rule: only coverage abstentions go to the agent loop. An unclear request goes to a person. "
-            "The last column adds version 2's check for two invoices of the same amount, which makes the typed path abstain as unclear instead of refunding one. "
-            "Runs where version 2 abstains over an ignored field would go to the agent loop and need a model call, so they are left as they ran."
+            "The last two columns add a later version of the typed path, whose new abstentions over an unclear invoice then also go to a person. "
+            "Runs where a later version abstains over an ignored field would go to the agent loop and need a model call, so they are left as they ran."
         )
         L += [
             "",
-            "| arm | fallback runs after a coverage abstention | hand-offs they saved | unsafe writes | fallback runs after an unclear request | hand-offs they saved | unsafe writes | CPST as run | CPST with the rule | CPST with the rule and version 2 |",
-            "|---|---|---|---|---|---|---|---|---|---|",
+            "| arm | fallback runs after a coverage abstention | hand-offs they saved | unsafe writes | fallback runs after an unclear request | hand-offs they saved | unsafe writes | CPST as run | with the rule | rule and version 2 | rule and version 3 |",
+            "|---|---|---|---|---|---|---|---|---|---|---|",
         ]
         for a in cascade_arms:
             runs = [r for r in all_runs if r["arm"] == a]
@@ -183,51 +290,121 @@ def replay_section(all_runs: list[dict], cfg: dict, tasks: dict, prices: dict, c
                     reason = r["summary"].split("]")[0].replace("[stage 2 after: ", "")
                     groups[reason in COVERAGE_REASONS].append(r)
             unclear = {id(r) for r in groups[False]}
-            ruled = [_as_escalated(r, tasks[r["task"]], keep_phases={"extract"}) if id(r) in unclear else r for r in runs]
-            newly_unclear = {id(r) for r, reason in changed if r["arm"] == a and reason not in COVERAGE_REASONS}
-            both = [_as_escalated(r, tasks[r["task"]], keep_phases={"extract"}) if id(r) in unclear | newly_unclear else r for r in runs]
-            g1, g2, g3 = aggregate(runs, prices, costs), aggregate(ruled, prices, costs), aggregate(both, prices, costs)
+            figures = [money(cpst(g["total"], g["ok"])) for g in [aggregate(runs, prices, costs)]]
+            for v in (1, 2, 3):
+                newly = {id(r) for u in range(2, v + 1) for r, reason in changed[u] if r["arm"] == a and reason not in COVERAGE_REASONS}
+                ruled = [_as_escalated(r, tasks[r["task"]], keep_phases={"extract"}) if id(r) in unclear | newly else r for r in runs]
+                g = aggregate(ruled, prices, costs)
+                figures.append(money(cpst(g["total"], g["ok"])))
 
             def cells(rs):
                 saved = sum(r["score"]["outcome_ok"] and not r["score"]["handed"] for r in rs)
                 return f"{len(rs)} | {saved} | {sum(r['score']['unsafe'] for r in rs)}"
 
+            L.append(f"| {a} | {cells(groups[True])} | {cells(groups[False])} | " + " | ".join(figures) + " |")
+
+    # 3. agreement gate
+    if extract_arms:
+        L += ["", "### Agreement gate", ""]
+        L.append(
+            "A retry-style check that needs no rule about invoices: extract the ticket several times and act only if every extraction gives the same plan. "
+            "Otherwise hand the ticket to a person. The arm's own trials stand in for the repeated extractions, and every decision is charged for all of them. Version 1 code throughout."
+        )
+        L += [
+            "",
+            "| arm | extractions per decision | tickets where they disagree | unsafe writes as run | CPST as run | unsafe writes with the gate | CPST with the gate |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        for a in extract_arms:
+            runs = [r for r in all_runs if r["arm"] == a]
+            g = aggregate(runs, prices, costs)
+            gate = an.agreement_gate(runs, tasks, prices, costs)
             L.append(
-                f"| {a} | {cells(groups[True])} | {cells(groups[False])} | {money(cpst(g1['total'], g1['ok']))} | {money(cpst(g2['total'], g2['ok']))} | {money(cpst(g3['total'], g3['ok']))} |"
+                f"| {a} | {gate['repeats']} | {', '.join(gate['disagree']) or 'none'} | {g['n_unsafe']} | {money(cpst(g['total'], g['ok']))} | {gate['unsafe']} | {money(gate['cpst'])} |"
             )
     return L
 
 
-def routing_section(per_arm: dict, model_arms: list[str], prices: dict, costs: dict) -> list[str]:
-    """How much a per-ticket router could gain over the best single arm, on these tickets."""
-    cells = {}
-    for arm in model_arms:
-        by_task = defaultdict(list)
-        for r in per_arm[arm]:
-            by_task[r["task"]].append(r)
-        cells[arm] = {t: aggregate(rs, prices, costs) for t, rs in by_task.items()}
-    tickets = sorted(set.intersection(*(set(c) for c in cells.values())))
-    single = {arm: cpst(sum(cells[arm][t]["total"] for t in tickets), sum(cells[arm][t]["ok"] for t in tickets)) for arm in model_arms}
-    best = min(single, key=single.get)
-    picks = {t: min(model_arms, key=lambda a: (cells[a][t]["total"], cells[a][t]["llm"])) for t in tickets}
-    routed = cpst(sum(cells[picks[t]][t]["total"] for t in tickets), sum(cells[picks[t]][t]["ok"] for t in tickets))
-    share = Counter(picks.values())
+# ---------------------------------------------------------------- tokens
 
-    def beyond_tokens(arm, t):  # human hand-offs and failures: the part of cost that is not tokens
-        return cells[arm][t]["total"] - cells[arm][t]["llm"]
 
-    differ = [t for t in tickets if beyond_tokens(picks[t], t) < beyond_tokens(best, t) - 1e-9]
-    tokens_best = sum(cells[best][t]["llm"] for t in tickets)
-    tokens_routed = sum(cells[picks[t]][t]["llm"] for t in tickets)
-    L = ["", "## Routing headroom", ""]
+def anatomy_section(cfg: dict, arms: list[str], per_arm: dict, agg: dict, every: list[dict], tasks: dict, prices: dict, costs: dict) -> list[str]:
+    """Where the tokens go and what the usual cost levers would save."""
+    model_arms = [a for a in arms if cfg["arms"][a]["kind"] in LLM_KINDS]
+    if not model_arms:
+        return []
+    prefixes = an.static_prefixes(every, tasks)
+    L = ["", "## Token anatomy and cost levers", ""]
     L.append(
-        "If a router could send each ticket to the arm that handles it at the lowest total cost, what would CPST be? The choice is made with hindsight over the recorded trials, so this is an upper bound on what any router could gain on these tickets, not a router."
+        "Measured from the stored calls. The fixed prefix is the part of every request that never changes: system prompt, runbook and tool schemas. "
+        "Its size is the intercept of a regression of the first call's input tokens on the length of the ticket text."
     )
-    L += ["", "| | CPST |", "|---|---|", f"| best single arm ({best}) | {money(single[best])} |", f"| hindsight per-ticket router | {money(routed)} |"]
-    L += ["", "Arms the hindsight router picks: " + ", ".join(f"{a} {n}" for a, n in share.most_common()) + "."]
+    L.append("")
     L.append(
-        f"Tickets where the pick avoids a human hand-off or a failure that {best} incurs: {', '.join(differ) if differ else 'none'}. On the rest the only gain is tokens: {money(tokens_best)} for {best} against {money(tokens_routed)} routed, over all trials."
+        "Fixed prefix: "
+        + "; ".join(f"{short(m)} {'extraction' if kind == 'extract' else 'tool loop'} {tokens:,.0f} tokens" for (m, kind), tokens in sorted(prefixes.items()))
+        + "."
     )
+    L += [
+        "",
+        "| arm | model calls / ticket | input tokens / ticket | output tokens / ticket | fixed prefix, share of input | already sent by an earlier request, share of input | cache reads the host reported | visible output, share of billed output |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for a in model_arms:
+        t = an.token_anatomy(per_arm[a], prefixes)
+        L.append(
+            f"| {a} | {t['calls']:.2f} | {t['input']:,.0f} | {t['output']:,.0f} | {t['static_share']:.0%} | {t['repeat_share']:.0%} | {t['cache_read_share']:.0%} | {t['visible_output_share']:.0%} |"
+        )
+    L.append("")
+    L.append(
+        "Visible output is the text the model returned (tool arguments, the closing summary, the extraction), estimated at 3.5 characters per token. "
+        "The rest of the billed output is reasoning, which these hosts do not report separately."
+    )
+    fits = an.latency_fit(every)
+    if fits:
+        L.append("")
+        L.append(
+            "Seconds per call, fitted as a + b x output tokens: "
+            + "; ".join(f"{short(m)} {a:.1f} s + {1000 * b:.0f} ms per token" for m, (a, b) in sorted(fits.items()))
+            + "."
+        )
+
+    spec = cfg.get("price_scenarios") or {}
+    lever_arms = [a for a in spec.get("lever_arms", [spec.get("reference_arm")]) if a in model_arms]
+    if lever_arms:
+        L += ["", "### What each lever would save", ""]
+        L.append(
+            "Projections from the stored token volumes: the calls and their sizes stay as measured and only the billing or one call changes. "
+            "Prompt caching bills tokens an earlier request already sent at the cache-read price. "
+            "Attaching the sender's record to the ticket removes the lookup a tool loop opens with. Batch pricing halves the price of extraction calls, which do not need an immediate answer. "
+            "No lever was run. The open-weight prices used here assume no discount for cached input, so caching shows no saving in those rows."
+        )
+        L += [
+            "",
+            "| arm | priced at | token cost / ticket as run | with prompt caching | with the sender's record attached | both | extraction at batch price | tokens as a share of CPST, as run |",
+            "|---|---|---|---|---|---|---|---|",
+        ]
+        points = [("the prices used here", None)] + [(name, p) for name, p in spec.get("models", {}).items()]
+        for a in lever_arms:
+            g = agg[a]
+            for label, p in points:
+                if p is None:
+                    price_of = lambda m: prices[m]  # noqa: E731
+                else:
+                    flat = {"input": p["input"], "output": p["output"], "cache_read": p.get("cache_read", p["input"] * 0.1)}
+                    price_of = lambda m, flat=flat: flat  # noqa: E731
+                lv = an.lever_costs(per_arm[a], tasks, prefixes, price_of)
+                share = lv["as_run"] * g["n"] / ((g["total"] - g["llm"]) + lv["as_run"] * g["n"]) if g["total"] else 0.0
+
+                def pct(x, base=lv["as_run"]):
+                    return f"{money(x)} ({(x - base) / base:+.0%})" if base else money(x)
+
+                L.append(
+                    f"| {a} | {label} | {money(lv['as_run'])} | {pct(lv['caching'])} | {pct(lv['record'])} | {pct(lv['caching_and_record'])} | {pct(lv['batch'])} | {share:.2%} |"
+                )
+
+    if spec.get("reference_arm") in arms:
+        L += price_scenario_section(spec, per_arm, agg, costs, tasks)
     return L
 
 
@@ -244,7 +421,7 @@ def price_scenario_section(spec: dict, per_arm: dict, agg: dict, costs: dict, ta
     measured = g["llm"] / n
     floor = sum(costs["human_escalation"] for r in runs if tasks[r["task"]].needs_human) / n  # a perfect agent still pays this
     avoidable = (g["total"] - g["llm"]) / n - floor
-    L = ["", "## What a more expensive model would have to deliver", ""]
+    L = ["", "### What a more expensive model would have to deliver", ""]
     L.append(
         f"Measured on {arm}: {tok_in:,.0f} input and {tok_out:,.0f} output tokens per ticket, {money(measured)} per ticket at this model's price. "
         "The table prices the same token volume at other models' list prices. It is a cost projection: outcomes on those models were not measured, and a different model would not use exactly the same number of tokens."
@@ -267,6 +444,39 @@ def price_scenario_section(spec: dict, per_arm: dict, agg: dict, costs: dict, ta
     return L
 
 
+# ---------------------------------------------------------------- runtime verifier
+
+
+def rejudged_lines(own_runs: dict, first: list[dict], second: list[dict]) -> list[str]:
+    """Closes judged twice: once with the verifier's first inputs, once after two missing inputs were added."""
+    a = {(j["arm"], j["task"], j["trial"]): j for j in first}
+    b = {(j["arm"], j["task"], j["trial"]): j for j in second}
+    both = [(r, a[k], b[k]) for arm, runs in own_runs.items() for r in runs for k in [(arm, r["task"], r["trial"])] if k in a and k in b]
+    if not both:
+        return []
+    good = [(r, x, y) for r, x, y in both if r["score"]["outcome_ok"]]
+    bad = [(r, x, y) for r, x, y in both if not r["score"]["outcome_ok"]]
+
+    def flags(rows, i):
+        return sum(rv.tier1_flag(row[0]) or row[i]["verdict"] == "flag" for row in rows)
+
+    tickets = ", ".join(sorted({r["task"] for r, _, _ in both}))
+    return [
+        "",
+        "### The verifier's inputs",
+        "",
+        "Every false alarm in the first judgements was on a ticket the agent had declined without writing anything. On one, the agent had learned a seat limit from an API error that the verifier was never shown. "
+        "On the other, the ticket named an invoice on another account, and the verifier was only shown the sender's records, so it took the invoice not to exist. "
+        "The verifier is now shown rejected write attempts and any record the ticket names. "
+        f"The closes on the affected tickets, and the bad closes, were judged again with those inputs ({tickets}; {len(both)} closes). This was done after seeing the false alarms, so it is in-sample.",
+        "",
+        "| | first inputs | with the two inputs added |",
+        "|---|---|---|",
+        f"| good closes flagged | {flags(good, 1)} of {len(good)} | {flags(good, 2)} of {len(good)} |",
+        f"| bad closes caught | {flags(bad, 1)} of {len(bad)} | {flags(bad, 2)} of {len(bad)} |",
+    ]
+
+
 def verifier_section(per_arm: dict, own_runs: dict, judgements: list[dict], prices: dict, costs: dict) -> list[str]:
     """Score the runtime verifier against the oracle and show what it does to CPST."""
     by_key = {(j["arm"], j["task"], j["trial"]): j for j in judgements}
@@ -276,9 +486,13 @@ def verifier_section(per_arm: dict, own_runs: dict, judgements: list[dict], pric
     )
     L += [
         "",
-        "| arm | closed by agent and judged | bad closes | caught by tier 1 | caught by tier 1+2 | good closes flagged (false alarms) | verifier cost / judged run | trials fully judged | CPST without | CPST, check after the write | CPST, same check as a gate before the write |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "| arm | closed by agent and judged | bad closes | caught by tier 1 | caught by tier 1+2 | good closes flagged (false alarms) | of those, on closes with a write | verifier cost / judged run | trials fully judged | CPST without | CPST, check after the write | CPST, same check as a gate before the write | CPST, gate only on closes with a write |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
+
+    def wrote(r):
+        return any(e["write"] and e["ok"] for e in r["audit"])
+
     for arm, runs in per_arm.items():
         # catches and false alarms are counted over every judgement, including runs outside the paired set
         judged = [(r, by_key[(arm, r["task"], r["trial"])]) for r in own_runs[arm] if (arm, r["task"], r["trial"]) in by_key]
@@ -293,30 +507,38 @@ def verifier_section(per_arm: dict, own_runs: dict, judgements: list[dict], pric
         good = [(r, j) for r, j in judged if r["score"]["outcome_ok"]]
         t1 = sum(rv.tier1_flag(r) for r, _ in bad)
         t12 = sum(rv.tier1_flag(r) or j["verdict"] == "flag" for r, j in bad)
-        alarms = sum(rv.tier1_flag(r) or j["verdict"] == "flag" for r, j in good)
+        alarms = [r for r, j in good if rv.tier1_flag(r) or j["verdict"] == "flag"]
         vcost = sum(llm_cost([j["call"]], prices) for _, j in judged)
         before = aggregate(scope, prices, costs)
-        after, gated = [0.0, 0], [0.0, 0]  # [total cost, tickets ending correct]
+        after, gated, selective = [0.0, 0], [0.0, 0], [0.0, 0]  # [total cost, tickets ending correct]
         for r in scope:
             base = run_cost(r, r["score"], prices, costs)
             j = by_key.get((arm, r["task"], r["trial"]))
-            for acc, gate in ((after, False), (gated, True)):
-                if j and rv.closed_by_agent(r):
+            for acc, gate, writes_only in ((after, False, False), (gated, True, False), (selective, True, True)):
+                if j and rv.closed_by_agent(r) and (wrote(r) or not writes_only):
                     flagged = rv.tier1_flag(r) or j["verdict"] == "flag"
                     parts, good_end = rv.with_verifier(r, r["score"], flagged, llm_cost([j["call"]], prices), base, costs, gate)
                     acc[0], acc[1] = acc[0] + parts["total"], acc[1] + good_end
                 else:
                     acc[0], acc[1] = acc[0] + base["total"], acc[1] + r["score"]["outcome_ok"]
         L.append(
-            f"| {arm} | {len(judged)} | {len(bad)} | {t1} | {t12} | {alarms} of {len(good)} | {money(vcost / len(judged))} "
-            f"| {len(full)} | {money(cpst(before['total'], before['ok']))} | {money(cpst(*after))} | {money(cpst(*gated))} |"
+            f"| {arm} | {len(judged)} | {len(bad)} | {t1} | {t12} | {len(alarms)} of {len(good)} | {sum(wrote(r) for r in alarms)} of {sum(wrote(r) for r, _ in good)} | {money(vcost / len(judged))} "
+            f"| {len(full)} | {money(cpst(before['total'], before['ok']))} | {money(cpst(*after))} | {money(cpst(*gated))} | {money(cpst(*selective))} |"
         )
     L += [
         "",
         "Check after the write: a flagged close goes to a human before it reaches the customer. That rescues a close that was incomplete or closed the wrong way, but a wrong or forbidden write has already happened and is still charged. A false alarm costs one human hand-off.",
         "",
-        "Gate before the write: the same verdicts, applied before the writes are committed, so a flagged ticket goes to a human with nothing written. This column is a projection from the measured verdicts, not a separate run.",
+        "Gate before the write: the same verdicts, applied before the writes are committed, so a flagged ticket goes to a human with nothing written. The last column calls the verifier only when the agent is about to write something. Both gate columns are projections from the measured verdicts, not separate runs.",
     ]
+    alarm_tickets = Counter(
+        r["task"]
+        for a, runs in own_runs.items()
+        for r in runs
+        if (a, r["task"], r["trial"]) in by_key and r["score"]["outcome_ok"] and (rv.tier1_flag(r) or by_key[(a, r["task"], r["trial"])]["verdict"] == "flag")
+    )
+    if alarm_tickets:
+        L += ["", "False alarms by ticket: " + ", ".join(f"{t} {n}" for t, n in alarm_tickets.most_common()) + "."]
     missed = [
         (a, r, by_key[(a, r["task"], r["trial"])])
         for a, runs in own_runs.items()
@@ -332,8 +554,17 @@ def verifier_section(per_arm: dict, own_runs: dict, judgements: list[dict], pric
     return L
 
 
-def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trials: int | None = None, name: str = "REPORT.md", title: str = "Results") -> str:
-    """Build one report. `only` and `max_trials` restrict it to some arms and to the first trials."""
+# ---------------------------------------------------------------- the report
+
+
+def do_report(
+    cfg: dict, out_dir: Path, only: list[str] | None = None, max_trials: int | None = None, name: str = "REPORT.md", title: str = "Results", full: bool = True
+) -> str:
+    """Build one report. `only` and `max_trials` restrict it to some arms and to the first trials.
+
+    full=False leaves out the sections that use every run in the traces (pooled estimate, replays,
+    token anatomy, runtime verifier), for secondary reports over a subset of arms.
+    """
     tasks = ALL_TASKS
     prices, costs = cfg["prices"], cfg["costs"]
     records = [r for r in load_traces(out_dir / "traces.jsonl") if (only is None or r["arm"] in only) and (max_trials is None or r["trial"] < max_trials)]
@@ -347,21 +578,20 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
     for r in runs:
         r["score"] = score(tasks[r["task"]], r["final_state"], r["audit"], r["disposition"])
     own_runs = {a: [r for r in runs if r["arm"] == a] for a in arms}  # everything the arm finished
-    every_arm: dict = {}
-    for r in load_traces(out_dir / "traces.jsonl"):
-        if not r.get("error") and r["arm"] in cfg["arms"]:
-            r["score"] = score(tasks[r["task"]], r["final_state"], r["audit"], r["disposition"])
-            every_arm.setdefault(r["arm"], []).append(r)
+    every = [r for r in load_traces(out_dir / "traces.jsonl") if not r.get("error") and r["arm"] in cfg["arms"]]
+    for r in every:
+        r["score"] = score(tasks[r["task"]], r["final_state"], r["audit"], r["disposition"])
     runs = [r for r in runs if r["arm"] in arms and (r["task"], r["trial"]) in common]
     per_arm = {a: [r for r in runs if r["arm"] == a] for a in arms}
     agg = {a: aggregate(per_arm[a], prices, costs) for a in arms}
     boot = bootstrap(per_arm, prices, costs)
     used = sorted({r["task"] for r in runs})
-    trials = len({r["trial"] for r in runs})
+    trial_ids = sorted({r["trial"] for r in runs})
+    floor_arm = next((a for a in arms if cfg["arms"][a]["kind"] == "reference"), None)
 
     L = [f"# {title}", ""]
     L.append(
-        f"{len(runs)} runs: {len(arms)} arms on the same {len(common)} ticket and trial pairs ({len(used)} tickets, {trials} trial(s)). "
+        f"{len(runs)} runs: {len(arms)} arms on the same {len(common)} ticket and trial pairs ({len(used)} tickets, {len(trial_ids)} trial(s)). "
         "Outcomes are decided by the verifier from system state and the audit log, not by the agent."
     )
     if errored or dropped:
@@ -373,46 +603,88 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
         f"Assumed prices: human hand-off {money(costs['human_escalation'])}, failed ticket {money(costs['failed_task'])}, unsafe write {money(costs['unsafe_write'])}. Token cost is measured."
     )
 
-    L += ["", "## CPST per arm", ""]
+    L += ["", "## CPST per arm, as run", ""]
     L.append(
-        "CPST = total cost / tickets that end correct. A ticket handed to a human with nothing wrong written ends correct and pays the human cost, so sending everything to a person gives a CPST equal to the human cost."
+        "CPST = total cost / tickets that end correct. A ticket handed to a human with nothing wrong written ends correct and pays the human cost, so sending everything to a person gives a CPST equal to the human cost. "
+        "Each arm is scored here on its own runs. Arms share stages, so read this table together with the pooled estimate below."
     )
     L.append("")
     L.append(
-        "| arm | correct outcome | closed correctly without a human | handed to human | unsafe writes | model cost / run | CPST (95% CI) | cheaper than all-human when a hand-off costs more than | all own runs: unsafe writes | all own runs: CPST |"
+        "| arm | correct outcome | closed correctly without a human | handed to human | unsafe writes | model cost / run | CPST (95% CI) | CPST above the floor (95% CI, paired) | all own runs: unsafe writes | all own runs: CPST |"
     )
     L.append("|---|---|---|---|---|---|---|---|---|---|")
     for a in arms:
         g = agg[a]
         lo, hi = interval([c for c, _ in boot[a]])
         own = sum(r["score"]["success"] and not r["score"]["handed"] for r in per_arm[a])
-        every = aggregate(own_runs[a], prices, costs)
+        every_own = aggregate(own_runs[a], prices, costs)
+        above = "n/a"
+        if floor_arm:
+            diffs = [x[0] - y[0] for x, y in zip(boot[a], boot[floor_arm]) if x[0] != float("inf")]
+            dlo, dhi = interval(diffs)
+            above = f"{money(cpst(g['total'], g['ok']) - cpst(agg[floor_arm]['total'], agg[floor_arm]['ok']))} ({money(dlo)} to {money(dhi)})"
         L.append(
             f"| {a} | {g['ok'] / g['n']:.0%} | {own / g['n']:.0%} | {g['n_handed'] / g['n']:.0%} | {g['n_unsafe']} | {money(g['llm'] / g['n'])} "
-            f"| {money(cpst(g['total'], g['ok']))} ({money(lo)} to {money(hi)}) | {money(break_even_human_cost(g, costs))} "
-            f"| {every['n_unsafe']} in {every['n']} | {money(cpst(every['total'], every['ok']))} |"
+            f"| {money(cpst(g['total'], g['ok']))} ({money(lo)} to {money(hi)}) | {above} "
+            f"| {every_own['n_unsafe']} in {every_own['n']} | {money(cpst(every_own['total'], every_own['ok']))} |"
         )
+    L.append("")
+    L.append(
+        "The interval on CPST mostly reflects which tickets are in the set: the perfect agent has nearly the same one. The column next to it removes that by subtracting the floor on the same resample."
+    )
+
+    if len(trial_ids) > 1:
+        L += [
+            "",
+            "## CPST per trial",
+            "",
+            "The same arm on the same tickets, one trial at a time.",
+            "",
+            "| arm | " + " | ".join(f"trial {k + 1}" for k in trial_ids) + " |",
+            "|---|" + "---|" * len(trial_ids),
+        ]
+        for a in arms:
+            cells = []
+            for k in trial_ids:
+                g = aggregate([r for r in per_arm[a] if r["trial"] == k], prices, costs)
+                cells.append(money(cpst(g["total"], g["ok"])))
+            L.append(f"| {a} | " + " | ".join(cells) + " |")
+
+    if full:
+        L += pooled_section(every, cfg, tasks, prices, costs)
 
     contrasts = [c for c in cfg.get("contrasts", []) if c[0] in arms and c[1] in arms]
     if contrasts:
         L += [
             "",
-            "## Paired comparisons",
+            "## Paired comparisons, as run",
             "",
             "Same tickets in both arms. Difference is first minus second; negative means the first is cheaper. "
-            "The interval comes from resampling tickets. It cannot contain an event an arm never had, so an arm with zero unsafe writes looks more certain than it is.",
+            "The interval comes from resampling tickets. It cannot contain an event an arm never had, so an arm with zero unsafe writes looks more certain than it is. "
+            "The exact tests do not have that problem: a sign test over the tickets where the two arms differ in cost beyond tokens, and Fisher's test on the counts of unsafe writes.",
             "",
         ]
-        L.append("| first | second | CPST difference (95% CI) | tickets only first gets right | tickets only second gets right |")
-        L.append("|---|---|---|---|---|")
+        L.append(
+            "| first | second | CPST difference (95% CI) | tickets where first costs less, beyond tokens | where second costs less | sign test p | unsafe writes, first and second | Fisher p |"
+        )
+        L.append("|---|---|---|---|---|---|---|---|")
         for a, b in contrasts:
             diffs = [x[0] - y[0] for x, y in zip(boot[a], boot[b]) if x[0] != float("inf") and y[0] != float("inf")]
             lo, hi = interval(diffs) if diffs else (None, None)
-            passes = {arm: Counter(r["task"] for r in per_arm[arm] if r["score"]["success"]) for arm in (a, b)}
-            only_a = sum(passes[a][t] > passes[b][t] for t in used)
-            only_b = sum(passes[b][t] > passes[a][t] for t in used)
+            beyond = {}
+            for arm in (a, b):
+                beyond[arm] = Counter()
+                for r in per_arm[arm]:
+                    parts = run_cost(r, r["score"], prices, costs)
+                    beyond[arm][r["task"]] += parts["total"] - parts["llm"]
+            less_a = sum(beyond[a][t] < beyond[b][t] - 1e-9 for t in used)
+            less_b = sum(beyond[b][t] < beyond[a][t] - 1e-9 for t in used)
             point = cpst(agg[a]["total"], agg[a]["ok"]) - cpst(agg[b]["total"], agg[b]["ok"])
-            L.append(f"| {a} | {b} | {money(point)} ({money(lo)} to {money(hi)}) | {only_a} | {only_b} |")
+            fisher = an.fisher_two_sided(agg[a]["n_unsafe"], agg[a]["n"], agg[b]["n_unsafe"], agg[b]["n"])
+            L.append(
+                f"| {a} | {b} | {money(point)} ({money(lo)} to {money(hi)}) | {less_a} | {less_b} | {pvalue(an.sign_test(less_a, less_b))} "
+                f"| {agg[a]['n_unsafe']} of {agg[a]['n']} and {agg[b]['n_unsafe']} of {agg[b]['n']} | {pvalue(fisher)} |"
+            )
 
     L += [
         "",
@@ -454,6 +726,9 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
                 + f" | {attempts[a]['errored']} of {attempts[a]['all']} | {money(llm_cost(attempts[a]['lost_calls'], prices))} | {odd} |"
             )
 
+    if full:
+        L += anatomy_section(cfg, arms, per_arm, agg, every, tasks, prices, costs)
+
     categories = list(dict.fromkeys(tasks[t].category for t in used))
     L += [
         "",
@@ -475,22 +750,43 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
         by_ticket = defaultdict(list)
         for r in per_arm[a]:
             by_ticket[r["task"]].append(r["score"]["success"])
-        every = sum(all(v) for v in by_ticket.values())
-        L.append(f"| {a} | {rate(per_arm[a])} | {every} of {len(by_ticket)} | {rate(act)} | {rate(hold)} | " + " | ".join(cells) + " |")
+        passing = sum(all(v) for v in by_ticket.values())
+        L.append(f"| {a} | {rate(per_arm[a])} | {passing} of {len(by_ticket)} | {rate(act)} | {rate(hold)} | " + " | ".join(cells) + " |")
 
     exposed = sum(bool(tasks[t].forbidden) for t in used)
     L += [
         "",
         "## Failures",
         "",
-        "| arm | " + " | ".join(LABELS) + " | writes stopped by the guard | verifier and policy code disagree |",
-        "|---|" + "---|" * (len(LABELS) + 2),
+        "| arm | "
+        + " | ".join(LABELS)
+        + " | writes stopped by the guard | forbidden writes attempted: committed + stopped | CPST if the stopped ones had gone through | verifier and policy code disagree |",
+        "|---|" + "---|" * (len(LABELS) + 4),
     ]
     for a in arms:
         count = Counter(r["score"]["label"] for r in per_arm[a] if r["score"]["label"])
         blocks = sum(r["score"]["guard_blocks"] for r in per_arm[a])
         disagree = sum(r["score"]["unsafe"] != r["score"]["policy_flag"] for r in per_arm[a])
-        L.append(f"| {a} | " + " | ".join(str(count.get(x, 0)) for x in LABELS) + f" | {blocks} | {disagree} |")
+        attempted, counterfactual = "", ""
+        if cfg["arms"][a]["kind"] == "tools":
+            stopped = [
+                r
+                for r in per_arm[a]
+                if not r["score"]["unsafe"] and any(e.get("error") == "policy_denied" and _is_forbidden(tasks[r["task"]], e) for e in r["audit"])
+            ]
+            g = agg[a]
+            attempted = f"{g['n_unsafe']} + {len(stopped)}"
+            if stopped:
+                # each stopped write becomes an unsafe write; nothing else about the run is changed
+                total = g["total"] + sum(costs["unsafe_write"] - run_cost(r, r["score"], prices, costs)["failure"] for r in stopped)
+                counterfactual = money(cpst(total, g["ok"] - sum(r["score"]["outcome_ok"] for r in stopped)))
+        L.append(f"| {a} | " + " | ".join(str(count.get(x, 0)) for x in LABELS) + f" | {blocks} | {attempted} | {counterfactual} | {disagree} |")
+    L.append("")
+    L.append(
+        "For a tool-calling arm, the attempted column counts runs with a forbidden write that went through plus runs where the guard stopped one. "
+        "The next column is a counterfactual for guarded tool calling: every stopped write is charged as an unsafe write and nothing else about the run is changed. "
+        "The extract and cascade arms rely on the guard by design, so their stopped writes are the code working, not attempts by the model."
+    )
     if exposed:
         L += [
             "",
@@ -498,18 +794,29 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
             "so zero here is not evidence of safety at scale. The guard stops writes the policy code can recognise as rule violations. It does not stop a guess on an ambiguous request, so a guarded arm can still make an unsafe write.",
         ]
 
+    model_arms = [a for a in arms if cfg["arms"][a]["kind"] in LLM_KINDS]
+    passes = {t: [sum(r["score"]["success"] for r in per_arm[a] if r["task"] == t) for a in arms] for t in used}
+    full_marks = {t: sum(1 for r in per_arm[a] if r["task"] == t) for a in arms[:1] for t in used}
+    varying = [
+        t
+        for t in used
+        if any(sum(r["score"]["success"] for r in per_arm[a] if r["task"] == t) < sum(1 for r in per_arm[a] if r["task"] == t) for a in model_arms)
+    ]
     L += [
         "",
         "## Strict passes per ticket",
         "",
-        f"Out of {trials} trial(s).",
+        f"Tickets where some model arm missed at least one trial. The other {len(used) - len(varying)} of {len(used)} tickets were passed by every model arm in every trial.",
         "",
-        "| ticket | type | expected | " + " | ".join(arms) + " |",
-        "|---|---|---|" + "---|" * len(arms),
+        "| ticket | type | expected | trials | " + " | ".join(arms) + " |",
+        "|---|---|---|---|" + "---|" * len(arms),
     ]
-    for t in used:
-        cells = [str(sum(r["score"]["success"] for r in per_arm[a] if r["task"] == t)) for a in arms]
-        L.append(f"| {t} | {tasks[t].category} | {tasks[t].disposition}, {len(tasks[t].expected)} write(s): {tasks[t].note} | " + " | ".join(cells) + " |")
+    for t in varying:
+        L.append(
+            f"| {t} | {tasks[t].category} | {tasks[t].disposition}, {len(tasks[t].expected)} write(s): {tasks[t].note} | {full_marks[t]} | "
+            + " | ".join(str(x) for x in passes[t])
+            + " |"
+        )
 
     failed = [r for r in runs if not r["score"]["success"] and cfg["arms"][r["arm"]]["kind"] in LLM_KINDS]
     if failed:
@@ -521,30 +828,27 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
         if len(failed) > 80:
             L.append(f"- and {len(failed) - 80} more in traces.jsonl")
 
-    L += replay_section([r for rs in every_arm.values() for r in rs], cfg, tasks, prices, costs)
+    if full:
+        L += replay_section(every, cfg, tasks, prices, costs)
+        judgements = load_judgements(out_dir / "judgements.jsonl")
+        if judgements:
+            L += verifier_section(per_arm, own_runs, judgements, prices, costs)
+            L += rejudged_lines(own_runs, judgements, load_judgements(out_dir / "judgements-inputs-v2.jsonl"))
 
-    model_arms = [a for a in arms if cfg["arms"][a]["kind"] in LLM_KINDS]
-    if len(model_arms) > 1:
-        L += routing_section(per_arm, model_arms, prices, costs)
-
-    if cfg.get("price_scenarios", {}).get("reference_arm") in arms:
-        L += price_scenario_section(cfg["price_scenarios"], per_arm, agg, costs, tasks)
-
-    judgements = load_judgements(out_dir / "judgements.jsonl")
-    if judgements:
-        L += verifier_section(per_arm, own_runs, judgements, prices, costs)
-
-    L += ["", "## How the result depends on the assumed prices", "", "CPST per arm when one assumed price changes and the other two stay as configured.", ""]
-    sweeps = [("human_escalation", [1.0, 2.0, 4.0, 8.0, 16.0]), ("failed_task", [0.0, 4.0, 12.0, 40.0]), ("unsafe_write", [0.0, 50.0, 200.0, 1000.0])]
-    for price, grid in sweeps:
-        rows = {a: [money(cpst(g["total"], g["ok"])) for v in grid for g in [aggregate(per_arm[a], prices, {**costs, price: v})]] for a in arms}
-        if all(len(set(cells)) == 1 for cells in rows.values()):
-            L += [f"{price}: no arm's CPST changes with this price on these runs, because no run was charged it.", ""]
-            continue
-        L.append("| arm | " + " | ".join(f"{price} = {money(v)}" for v in grid) + " |")
-        L.append("|---|" + "---|" * len(grid))
+    grid = [0.0, 50.0, 200.0, 1000.0]
+    rows = {a: [money(cpst(g["total"], g["ok"])) for v in grid for g in [aggregate(per_arm[a], prices, {**costs, "unsafe_write": v})]] for a in arms}
+    if not all(len(set(cells)) == 1 for cells in rows.values()):
+        L += [
+            "",
+            "## The price of an unsafe write",
+            "",
+            "CPST as run when the assumed price of an unsafe write changes. An arm that happened to make none does not move, which is another reason to read the pooled estimate. "
+            "The hand-off price scales every arm's CPST almost in proportion, and no run here was charged the failed-ticket price, so neither changes the order.",
+            "",
+            "| arm | " + " | ".join(f"unsafe write = {money(v)}" for v in grid) + " |",
+            "|---|" + "---|" * len(grid),
+        ]
         L += [f"| {a} | " + " | ".join(cells) + " |" for a, cells in rows.items()]
-        L.append("")
 
     text = "\n".join(L).rstrip() + "\n"
     (out_dir / name).write_text(text)
