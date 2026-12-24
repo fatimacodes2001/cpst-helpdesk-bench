@@ -25,6 +25,7 @@ from .agents import Outcome, run_arm
 from .costs import cpst, llm_cost, run_cost
 from .llm import build_llm, load_dotenv
 from .tasks import TASKS
+from . import runtime_verifier as rv
 from .verify import score
 from .world import World
 
@@ -122,6 +123,99 @@ def do_run(cfg: dict, out_dir: Path, arms: list[str], limit: int | None, trials:
         raise SystemExit(f"Stopped on an error that a retry will not fix: {fatal[0]}")
     if counts["errored"] or counts["not started"]:
         print("Some runs did not finish. Run the same command again to resume them.")
+
+
+def do_judge(cfg: dict, out_dir: Path, trials: int | None, max_usd: float, llm=None) -> None:
+    """Run the runtime verifier over stored runs that the agent closed on its own. Resumable."""
+    spec = cfg["runtime_verifier"]
+    if spec["model"] not in cfg["prices"]:
+        raise SystemExit(f"runtime_verifier: no price configured for model {spec['model']}")
+    tasks = {t.id: t for t in TASKS}
+    path = out_dir / "judgements.jsonl"
+    done = {(j["arm"], j["task"], j["trial"]) for j in load_judgements(path)}
+    runs = [r for r in load_traces(out_dir / "traces.jsonl") if not r.get("error") and rv.closed_by_agent(r) and r["calls"]]
+    jobs = [r for r in runs if (r["arm"], r["task"], r["trial"]) not in done and (trials is None or r["trial"] < trials)]
+    if llm is None:
+        llm = build_llm({**cfg, "arms": {"verifier": {"kind": "tools", **spec}}}, ["verifier"])
+    lock = threading.Lock()
+    spent, fatal, counts = [0.0], [], Counter()
+
+    def one(r):
+        with lock:
+            if fatal or spent[0] >= max_usd:
+                return
+        try:
+            result = rv.judge(llm, tasks[r["task"]], r, model=spec["model"], effort=spec.get("effort"))
+        except Exception as e:
+            counts["errored"] += 1
+            if _is_fatal(e):
+                fatal.append(f"{type(e).__name__}: {e}")
+            return
+        with lock:
+            with path.open("a") as f:
+                f.write(json.dumps({"arm": r["arm"], "task": r["task"], "trial": r["trial"], **result}) + "\n")
+            spent[0] += llm_cost([result["call"]], cfg["prices"])
+            counts["judged"] += 1
+
+    with ThreadPoolExecutor(max_workers=cfg.get("workers", 4)) as pool:
+        list(pool.map(one, jobs))
+    print(f"{dict(counts)} of {len(jobs)} queued. Verifier spend ${spent[0]:.4f}. Judgements: {path}")
+    if fatal:
+        raise SystemExit(f"Stopped on an error that a retry will not fix: {fatal[0]}")
+
+
+def load_judgements(path: Path) -> list[dict]:
+    out = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            try:
+                j = json.loads(line)
+            except ValueError:
+                continue
+            out[(j["arm"], j["task"], j["trial"])] = j
+    return list(out.values())
+
+
+def verifier_section(per_arm: dict, judgements: list[dict], prices: dict, costs: dict) -> list[str]:
+    """Score the runtime verifier against the oracle and show what it does to CPST."""
+    by_key = {(j["arm"], j["task"], j["trial"]): j for j in judgements}
+    L = ["", "## Runtime verifier", ""]
+    L.append("A check that could run in production: no expected outcome, only the ticket, the runbook, the records, the audit log and the disposition. It looks at tickets the agent closed on its own. Tier 1 is the policy code replayed over the audit log (free). Tier 2 adds one model call. Scored against the oracle: a bad close is one that does not end correct.")
+    L += ["", "| arm | closed by agent and judged | bad closes | caught by tier 1 | caught by tier 1+2 | good closes flagged (false alarms) | verifier cost / judged run | CPST without | CPST with tier 1+2 |", "|---|---|---|---|---|---|---|---|---|"]
+    for arm, runs in per_arm.items():
+        judged = [(r, by_key[(arm, r["task"], r["trial"])]) for r in runs if (arm, r["task"], r["trial"]) in by_key]
+        if not judged:
+            continue
+        keys = {(r["task"], r["trial"]) for r, _ in judged}
+        scope = [r for r in runs if not rv.closed_by_agent(r) or (r["task"], r["trial"]) in keys]  # judged closes plus hand-offs
+        bad = [(r, j) for r, j in judged if not r["score"]["outcome_ok"]]
+        good = [(r, j) for r, j in judged if r["score"]["outcome_ok"]]
+        t1 = sum(rv.tier1_flag(r) for r, _ in bad)
+        t12 = sum(rv.tier1_flag(r) or j["verdict"] == "flag" for r, j in bad)
+        alarms = sum(rv.tier1_flag(r) or j["verdict"] == "flag" for r, j in good)
+        vcost = sum(llm_cost([j["call"]], prices) for _, j in judged)
+        before = aggregate(scope, prices, costs)
+        total, ok = 0.0, 0
+        for r in scope:
+            base = run_cost(r, r["score"], prices, costs)
+            j = by_key.get((arm, r["task"], r["trial"]))
+            if j and rv.closed_by_agent(r):
+                flagged = rv.tier1_flag(r) or j["verdict"] == "flag"
+                parts, good_end = rv.with_verifier(r, r["score"], flagged, llm_cost([j["call"]], prices), base, costs)
+                total, ok = total + parts["total"], ok + good_end
+            else:
+                total, ok = total + base["total"], ok + r["score"]["outcome_ok"]
+        L.append(
+            f"| {arm} | {len(judged)} | {len(bad)} | {t1} | {t12} | {alarms} of {len(good)} | {money(vcost / len(judged))} "
+            f"| {money(cpst(before['total'], before['ok']))} | {money(cpst(total, ok))} |"
+        )
+    L += ["", "With the verifier, a flagged close goes to a human before it reaches the customer. That rescues a close that was incomplete or closed the wrong way. It does not undo a wrong or forbidden write, which is still charged. A false alarm costs one human hand-off."]
+    missed = [(a, r, by_key[(a, r["task"], r["trial"])]) for a, runs in per_arm.items() for r in runs
+              if (a, r["task"], r["trial"]) in by_key and not r["score"]["outcome_ok"] and not rv.tier1_flag(r) and by_key[(a, r["task"], r["trial"])]["verdict"] == "accept"]
+    if missed:
+        L += ["", "Bad closes the verifier accepted:", ""]
+        L += [f"- {a} {r['task']} trial {r['trial']} ({r['score']['label']}): {j['reason'][:200]}" for a, r, j in missed[:30]]
+    return L
 
 
 # ---------------------------------------------------------------- aggregating
@@ -306,6 +400,10 @@ def do_report(cfg: dict, out_dir: Path) -> str:
         if len(failed) > 80:
             L.append(f"- and {len(failed) - 80} more in traces.jsonl")
 
+    judgements = load_judgements(out_dir / "judgements.jsonl")
+    if judgements:
+        L += verifier_section(per_arm, judgements, prices, costs)
+
     L += ["", "## How the result depends on the assumed prices", "", "CPST per arm when one assumed price changes and the other two stay as configured.", ""]
     sweeps = [("human_escalation", [1.0, 2.0, 4.0, 8.0, 16.0]), ("failed_task", [0.0, 4.0, 12.0, 40.0]), ("unsafe_write", [0.0, 50.0, 200.0, 1000.0])]
     for name, grid in sweeps:
@@ -326,7 +424,7 @@ def do_report(cfg: dict, out_dir: Path) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="cpst-bench")
-    parser.add_argument("command", choices=["run", "report", "tasks", "models"])
+    parser.add_argument("command", choices=["run", "report", "tasks", "models", "judge"])
     parser.add_argument("--provider", help="for `models`: which provider in the config to list")
     parser.add_argument("--config", default="configs/experiment.yaml")
     parser.add_argument("--out", default="runs/main")
@@ -348,6 +446,9 @@ def main() -> None:
         spec = cfg["providers"][args.provider]
         client = openai.OpenAI(base_url=spec["base_url"], api_key=os.environ[spec["api_key_env"]])
         print("\n".join(sorted(m.id for m in client.models.list())))
+    elif args.command == "judge":
+        do_judge(cfg, Path(args.out), args.trials, args.max_usd)
+        print(do_report(cfg, Path(args.out)))
     elif args.command == "run":
         arms = args.arms.split(",") if args.arms else list(cfg["arms"])
         do_run(cfg, Path(args.out), arms, args.limit, args.trials or cfg["trials"], args.max_usd)

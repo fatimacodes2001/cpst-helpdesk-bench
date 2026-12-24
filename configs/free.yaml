@@ -36,6 +36,9 @@ contrasts:
   - [D_cascade, C_extract_then_code]              # adding the stage-2 fallback
   - [D_cascade, A_large_tools]
 
+# Runtime verifier (`cpst-bench judge`): one model call per ticket the agent closed on its own.
+runtime_verifier: {provider: nvidia, model: nvidia/nemotron-3.5-super-vl-120b-a12b}
+
 # USD per million tokens. The free endpoint has no price, so tokens are priced at what paid hosts
 # charge for the same open-weight models (typical figures from price aggregators, Dec 2026; hosts
 # vary by about 2x). The report re-prices stored traces, so changing these needs no re-run.
