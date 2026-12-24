@@ -81,6 +81,7 @@ A stronger model is not on that list. The larger model made no unsafe write on t
 5. **The cascade's two stages fail differently.** Extraction mostly abstains on an unclear request. The agent loop mostly acts. That is why routing mattered more than the choice of model.
 6. **A second small model made the same kinds of mistake** ([report](runs/nvidia/REPORT-second-model.md)). Pooled on GLM 5.3 Flash, the cascade goes from $1.71 as designed to $1.20 with the fixes.
 7. **The runtime verifier caught 3 of 4 bad closes, and its false alarms were an input problem.** It raised 24 false alarms on 276 good closes, all on tickets declined with nothing written. On half, the agent had learned a limit from an API error the verifier was never shown. On nearly all the rest, the ticket named a record the verifier was not given. With both inputs added, judging the 50 closes on the affected tickets again cut false alarms from 24 to 1 and caught all 4 bad closes, in-sample. As an audit after the write it made every arm dearer, because the writes it caught had already happened.
+8. **At the floor, all the remaining cost is policy.** A perfect agent still hands ten of the 34 main tickets to a person: four refunds over the approval limit, two identity checks, one fraud lock, one enterprise plan change and two unclear requests. Once the agent stops making mistakes, the levers left are the approval threshold and how long a hand-off takes, not the agent.
 
 ## The trade-offs
 

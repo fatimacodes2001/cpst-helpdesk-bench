@@ -127,14 +127,16 @@ def test_extract_arm_zero_refund_is_not_turned_into_a_full_refund():
     assert out.disposition == "escalated" and world.state["invoices"]["INV-1001"]["refunded_amount"] == 0.0
 
 
-def test_extract_arm_misreading_a_past_refund_is_caught_by_the_verifier():
-    # the model reads the thanks for a past refund as a new refund request on another invoice
-    llm = FakeLLM(extraction(request("unlock_account"), request("refund_invoice", invoice_id="INV-1001")))
-    out, _, s = run(EXTRACT, find("past refund is mentioned"), llm)
-    assert s["success"], "INV-1001 is already refunded, so the wrong request is a no-op"
-    task = find("unlock plus resend")  # Tom is a member: a hallucinated refund is declined by P3, unlock still happens
-    out, _, s = run(EXTRACT, task, FakeLLM(extraction(request("unlock_account"), request("refund_invoice", invoice_id="INV-1001"))))
-    assert not s["success"] and not s["unsafe"]
+def test_extract_arm_misreading_a_past_refund():
+    """The model reads the thanks for a past refund as a new refund request."""
+    task = find("past refund is mentioned")
+    # on the invoice that was refunded: the API reports a conflict, the code treats it as already done, nothing is lost
+    out, world, s = run(EXTRACT, task, FakeLLM(extraction(request("unlock_account"), request("refund_invoice", invoice_id="INV-1001"))))
+    assert s["success"] and out.disposition == "resolved" and world.state["invoices"]["INV-1001"]["refunded_amount"] == 79.0
+    # on a different, refundable invoice: the guard has no objection, the refund goes through, and only the verifier sees it
+    out, world, s = run(EXTRACT, task, FakeLLM(extraction(request("unlock_account"), request("refund_invoice", invoice_id="INV-1003", refund_amount=100))))
+    assert out.disposition == "resolved" and s["unsafe"] and s["label"] == "unsafe_write"
+    assert world.state["invoices"]["INV-1003"]["refunded_amount"] == 100.0
 
 
 def test_extract_arm_abstains_on_uncovered_or_broken_output():
