@@ -15,7 +15,6 @@ cost can be attributed per arm and per phase.
 from __future__ import annotations
 
 import json
-import time
 from dataclasses import dataclass, field
 
 from .tasks import Task
@@ -30,38 +29,6 @@ class Outcome:
     summary: str = ""
     calls: list = field(default_factory=list)
     stage2: bool = False
-
-
-class LLM:
-    """Thin wrapper over the Anthropic SDK that also returns token usage."""
-
-    def __init__(self, client=None):
-        if client is None:
-            import anthropic
-
-            client = anthropic.Anthropic(max_retries=5)
-        self.client = client
-
-    def complete(self, *, model, system, messages, tools=None, schema=None, effort="medium"):
-        output_config = {"effort": effort}
-        if schema:
-            output_config["format"] = {"type": "json_schema", "schema": schema}
-        kwargs = dict(model=model, max_tokens=16000, system=system, messages=messages, output_config=output_config)
-        if tools:
-            kwargs["tools"] = tools
-        start = time.monotonic()
-        response = self.client.messages.create(**kwargs)
-        u = response.usage
-        usage = {
-            "model": model,
-            "input": u.input_tokens or 0,
-            "output": u.output_tokens or 0,
-            "cache_read": getattr(u, "cache_read_input_tokens", 0) or 0,
-            "cache_write": getattr(u, "cache_creation_input_tokens", 0) or 0,
-            "seconds": round(time.monotonic() - start, 2),
-            "stop_reason": response.stop_reason,
-        }
-        return response, usage
 
 
 def ticket_prompt(ticket: Ticket) -> str:
@@ -96,7 +63,7 @@ CLOSE_TOOL = {
 }
 
 
-def run_tools(llm, world: World, ticket: Ticket, out: Outcome, *, model, effort="medium", phase="act", max_turns=12):
+def run_tools(llm, world: World, ticket: Ticket, out: Outcome, *, model, effort=None, phase="act", max_turns=12):
     messages = [{"role": "user", "content": ticket_prompt(ticket)}]
     reminded = False
     for _ in range(max_turns):
@@ -180,7 +147,7 @@ SYSTEM_EXTRACT = (
 )
 
 
-def extract(llm, ticket: Ticket, out: Outcome, *, model, effort="medium") -> dict | None:
+def extract(llm, ticket: Ticket, out: Outcome, *, model, effort=None) -> dict | None:
     response, usage = llm.complete(
         model=model, system=SYSTEM_EXTRACT, messages=[{"role": "user", "content": ticket_prompt(ticket)}], schema=EXTRACT_SCHEMA, effort=effort
     )
@@ -309,7 +276,7 @@ def execute(world: World, ticket: Ticket, steps: list, out: Outcome) -> None:
     out.summary = f"done={done} already_done={noop} declined={declined} needs_human={held}"
 
 
-def run_extract(llm, world: World, ticket: Ticket, out: Outcome, *, model, effort="medium"):
+def run_extract(llm, world: World, ticket: Ticket, out: Outcome, *, model, effort=None):
     steps, reason = plan(world, ticket, extract(llm, ticket, out, model=model, effort=effort))
     if steps is None:
         out.disposition, out.summary = "escalated", f"abstained: {reason}"
@@ -320,7 +287,7 @@ def run_extract(llm, world: World, ticket: Ticket, out: Outcome, *, model, effor
 # ---------------------------------------------------------------- D: cascade
 
 
-def run_cascade(llm, world: World, ticket: Ticket, out: Outcome, *, model, escalation_model, effort="medium"):
+def run_cascade(llm, world: World, ticket: Ticket, out: Outcome, *, model, escalation_model, effort=None):
     steps, reason = plan(world, ticket, extract(llm, ticket, out, model=model, effort=effort))
     if steps is not None:
         execute(world, ticket, steps, out)
@@ -345,7 +312,7 @@ def run_arm(arm: dict, task: Task, llm, world: World, out: Outcome) -> None:
     """Run one arm on one ticket, filling `world` and `out` in place."""
     world.guard = bool(arm.get("guard"))
     kind = arm["kind"]
-    effort = arm.get("effort", "medium")
+    effort = arm.get("effort")  # None leaves the provider default
     if kind == "tools":
         run_tools(llm, world, task.ticket, out, model=arm["model"], effort=effort)
     elif kind == "extract":

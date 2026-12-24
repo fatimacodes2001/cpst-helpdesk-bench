@@ -21,8 +21,9 @@ from pathlib import Path
 
 import yaml
 
-from .agents import LLM, Outcome, run_arm
+from .agents import Outcome, run_arm
 from .costs import cpst, llm_cost, run_cost
+from .llm import build_llm, load_dotenv
 from .tasks import TASKS
 from .verify import score
 from .world import World
@@ -51,13 +52,14 @@ def load_traces(path: Path) -> list[dict]:
 
 def _is_fatal(e: Exception) -> bool:
     """Rate limits, timeouts and server errors are retried on the next resume. Anything else stops the batch."""
-    try:
-        import anthropic
-    except ImportError:
-        return True
-    if isinstance(e, (anthropic.APIConnectionError, anthropic.RateLimitError, anthropic.InternalServerError)):
-        return False
-    return True
+    import anthropic
+    import openai
+
+    transient = (
+        anthropic.APIConnectionError, anthropic.RateLimitError, anthropic.InternalServerError,
+        openai.APIConnectionError, openai.RateLimitError, openai.InternalServerError,
+    )  # fmt: skip
+    return not isinstance(e, transient)
 
 
 def do_run(cfg: dict, out_dir: Path, arms: list[str], limit: int | None, trials: int, max_usd: float, llm=None) -> None:
@@ -73,8 +75,8 @@ def do_run(cfg: dict, out_dir: Path, arms: list[str], limit: int | None, trials:
     tasks = TASKS[:limit] if limit else TASKS
     # trial, then ticket, then arm: if the budget stops the run, every arm has seen the same tickets
     jobs = [(a, t, k) for k in range(trials) for t in tasks for a in arms if (a, t.id, k) not in finished]
-    if llm is None and any(cfg["arms"][a]["kind"] in LLM_KINDS for a in arms):
-        llm = LLM()
+    if llm is None:
+        llm = build_llm(cfg, [a for a in arms if cfg["arms"][a]["kind"] in LLM_KINDS])
     lock = threading.Lock()
     spent = [sum(llm_cost(r["calls"], cfg["prices"]) for r in existing)]
     counts = Counter()
@@ -321,7 +323,8 @@ def do_report(cfg: dict, out_dir: Path) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="cpst-bench")
-    parser.add_argument("command", choices=["run", "report", "tasks"])
+    parser.add_argument("command", choices=["run", "report", "tasks", "models"])
+    parser.add_argument("--provider", help="for `models`: which provider in the config to list")
     parser.add_argument("--config", default="configs/experiment.yaml")
     parser.add_argument("--out", default="runs/main")
     parser.add_argument("--arms", help="comma separated subset of arms")
@@ -329,10 +332,19 @@ def main() -> None:
     parser.add_argument("--trials", type=int)
     parser.add_argument("--max-usd", type=float, default=30.0, help="stop starting new runs once model spend in this folder passes this")
     args = parser.parse_args()
+    load_dotenv()
     cfg = yaml.safe_load(Path(args.config).read_text())
     if args.command == "tasks":
         for t in TASKS:
             print(f"{t.id} [{t.category}] {t.disposition:9} writes={len(t.expected)}  {t.note}")
+    elif args.command == "models":
+        import os
+
+        import openai
+
+        spec = cfg["providers"][args.provider]
+        client = openai.OpenAI(base_url=spec["base_url"], api_key=os.environ[spec["api_key_env"]])
+        print("\n".join(sorted(m.id for m in client.models.list())))
     elif args.command == "run":
         arms = args.arms.split(",") if args.arms else list(cfg["arms"])
         do_run(cfg, Path(args.out), arms, args.limit, args.trials or cfg["trials"], args.max_usd)

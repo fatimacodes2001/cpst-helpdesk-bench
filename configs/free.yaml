@@ -1,0 +1,39 @@
+# Same experiment on a free, OpenAI-compatible provider.
+# 1. Put the key in .env (for example MISTRAL_API_KEY=...).
+# 2. List the provider's models:   uv run cpst-bench models --config configs/free.yaml --provider mistral
+# 3. Replace LARGE_MODEL and SMALL_MODEL below, and set their list prices from the provider's pricing page.
+#    Tokens are priced at list price even when the tier is free, so CPST reflects what the run would cost.
+trials: 1
+workers: 1       # free tiers limit requests per minute
+
+providers:
+  mistral:    {kind: openai_compatible, base_url: https://api.mistral.ai/v1,      api_key_env: MISTRAL_API_KEY,  rpm: 30}
+  cerebras:   {kind: openai_compatible, base_url: https://api.cerebras.ai/v1,     api_key_env: CEREBRAS_API_KEY, rpm: 20}
+  groq:       {kind: openai_compatible, base_url: https://api.groq.com/openai/v1, api_key_env: GROQ_API_KEY,     rpm: 20}
+  openrouter: {kind: openai_compatible, base_url: https://openrouter.ai/api/v1,   api_key_env: OPENROUTER_API_KEY, rpm: 15}
+
+arms:
+  A_large_tools:         {kind: tools,   provider: mistral, model: LARGE_MODEL}
+  B_small_tools:         {kind: tools,   provider: mistral, model: SMALL_MODEL}
+  B_small_tools_guarded: {kind: tools,   provider: mistral, model: SMALL_MODEL, guard: true}
+  C_extract_then_code:   {kind: extract, provider: mistral, model: SMALL_MODEL}
+  D_cascade:             {kind: cascade, provider: mistral, model: SMALL_MODEL, escalation_model: LARGE_MODEL}
+  human_only:            {kind: always_escalate}
+  perfect_agent:         {kind: reference}
+
+contrasts:
+  - [A_large_tools, B_small_tools]
+  - [B_small_tools_guarded, B_small_tools]
+  - [C_extract_then_code, B_small_tools_guarded]
+  - [D_cascade, C_extract_then_code]
+  - [D_cascade, A_large_tools]
+
+# USD per million tokens at list price. Fill in before running; the run refuses to start without them.
+prices: {}
+#  LARGE_MODEL: {input: 0.0, output: 0.0, cache_read: 0.0, cache_write: 0.0}
+#  SMALL_MODEL: {input: 0.0, output: 0.0, cache_read: 0.0, cache_write: 0.0}
+
+costs:
+  human_escalation: 4.00
+  failed_task: 12.00
+  unsafe_write: 50.00

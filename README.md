@@ -76,12 +76,14 @@ Each ticket is run three times per arm. Intervals and differences between arms c
 
 ```bash
 uv sync
-uv run pytest                      # 121 tests, no model calls
+uv run pytest                      # 124 tests, no model calls
 export ANTHROPIC_API_KEY=...
 uv run cpst-bench run --limit 4 --trials 1 --out runs/smoke   # a few cents, checks the live path
 uv run cpst-bench run --out runs/main                         # full run, stops starting work at --max-usd (default 30)
 uv run cpst-bench report --out runs/main                      # re-score stored traces, no model calls
 ```
+
+The arms speak one message format. [llm.py](src/cpst_bench/llm.py) passes it to Anthropic as is and translates it for any OpenAI-compatible endpoint, so the provider is a line in the config. [configs/free.yaml](configs/free.yaml) runs the same experiment on a free tier (Mistral, Cerebras, Groq or OpenRouter) with tokens priced at list price.
 
 `run` writes one JSON line per run to `traces.jsonl` (final state, audit log, token usage). Runs that hit an API error are kept on record, left out of the scores and retried on the next invocation. `report` re-scores the traces, so the verifier or the cost assumptions can change without paying for the models again.
 
@@ -100,4 +102,4 @@ Written to `runs/main/REPORT.md` by the commands above.
 - Nearly half the tickets should not be acted on. That mix is set by hand and directly moves CPST; a production mix would have to be measured.
 - Single turn only: the agent cannot ask the customer a question. Three trials are replicates, not retries.
 - C and D need policy code written and maintained per intent. That fixed cost is not in a per-run CPST.
-- One provider, default effort, no prompt caching. Those are cost levers still to measure.
+- Default effort and no prompt caching. Those are cost levers still to measure.
