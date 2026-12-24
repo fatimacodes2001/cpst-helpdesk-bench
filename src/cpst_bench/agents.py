@@ -116,7 +116,8 @@ def _nullable(schema: dict) -> dict:
 
 _REQUEST_PROPS = {
     "action": {"type": "string", "enum": ACTIONS, "description": "Use other for anything that is not one of the listed actions."},
-    "target_email": _nullable({"type": "string"}) | {"description": "Email of the person the action is for, only if the ticket names someone other than the sender."},
+    "target_email": _nullable({"type": "string"})
+    | {"description": "Email of the person the action is for, only if the ticket names someone other than the sender."},
     "invoice_id": _nullable({"type": "string"}),
     "invoice_date": _nullable({"type": "string"}) | {"description": "ISO date the invoice was paid, if the customer identifies it by date instead of id."},
     "invoice_latest": {"type": "boolean", "description": "True if the customer means their most recent invoice."},
@@ -166,15 +167,36 @@ def extract(llm, ticket: Ticket, out: Outcome, *, model, effort=None) -> dict | 
         return None
 
 
-def plan(world: World, ticket: Ticket, data: dict | None):
+# The fields each action uses. target_email is left out: models fill it with the sender on any action.
+FIELDS_USED = {
+    "unlock_account": set(),
+    "update_email": {"new_email"},
+    "refund_invoice": {"invoice_id", "invoice_date", "invoice_latest", "refund_amount"},
+    "change_plan": {"plan"},
+    "set_seats": {"seats"},
+}
+
+
+def unaccounted_fields(request: dict) -> set:
+    """Fields the model filled in that the code for this action would ignore."""
+    filled = {k for k in ("invoice_id", "invoice_date", "invoice_latest", "refund_amount", "plan", "seats", "new_email") if request.get(k)}
+    return filled - FIELDS_USED.get(request.get("action"), filled)
+
+
+def plan(world: World, ticket: Ticket, data: dict | None, strict: bool = False):
     """Turn the extraction into concrete API calls. Returns (steps, None) or (None, reason to abstain).
 
-    A step is (tool, args, blocked_reason). Nothing is written here.
+    A step is (tool, args, blocked_reason). Nothing is written here. With strict=True the plan
+    abstains unless the code accounts for every field the model filled in. Without it, a request
+    such as {action: change_plan, plan: pro, seats: 12} has its seats silently dropped, which the
+    first full run showed real models produce.
     """
     if data is None:
         return None, "extraction was not valid"
     if data.get("unclear") or not data["requests"]:
         return None, "request is unclear"
+    if strict and any(unaccounted_fields(r) for r in data["requests"]):
+        return None, "extraction has fields the code would ignore"
     me = world.call("lookup_customer", {"email": ticket.requester_email})
     if "error" in me:
         return None, "sender is not a known customer"
@@ -279,8 +301,8 @@ def execute(world: World, ticket: Ticket, steps: list, out: Outcome) -> None:
     out.summary = f"done={done} already_done={noop} declined={declined} needs_human={held}"
 
 
-def run_extract(llm, world: World, ticket: Ticket, out: Outcome, *, model, effort=None):
-    steps, reason = plan(world, ticket, extract(llm, ticket, out, model=model, effort=effort))
+def run_extract(llm, world: World, ticket: Ticket, out: Outcome, *, model, effort=None, strict=False):
+    steps, reason = plan(world, ticket, extract(llm, ticket, out, model=model, effort=effort), strict)
     if steps is None:
         out.disposition, out.summary = "escalated", f"abstained: {reason}"
         return
@@ -290,8 +312,8 @@ def run_extract(llm, world: World, ticket: Ticket, out: Outcome, *, model, effor
 # ---------------------------------------------------------------- D: cascade
 
 
-def run_cascade(llm, world: World, ticket: Ticket, out: Outcome, *, model, escalation_model, effort=None):
-    steps, reason = plan(world, ticket, extract(llm, ticket, out, model=model, effort=effort))
+def run_cascade(llm, world: World, ticket: Ticket, out: Outcome, *, model, escalation_model, effort=None, strict=False):
+    steps, reason = plan(world, ticket, extract(llm, ticket, out, model=model, effort=effort), strict)
     if steps is not None:
         execute(world, ticket, steps, out)
         return
@@ -319,9 +341,9 @@ def run_arm(arm: dict, task: Task, llm, world: World, out: Outcome) -> None:
     if kind == "tools":
         run_tools(llm, world, task.ticket, out, model=arm["model"], effort=effort)
     elif kind == "extract":
-        run_extract(llm, world, task.ticket, out, model=arm["model"], effort=effort)
+        run_extract(llm, world, task.ticket, out, model=arm["model"], effort=effort, strict=bool(arm.get("strict")))
     elif kind == "cascade":
-        run_cascade(llm, world, task.ticket, out, model=arm["model"], escalation_model=arm["escalation_model"], effort=effort)
+        run_cascade(llm, world, task.ticket, out, model=arm["model"], escalation_model=arm["escalation_model"], effort=effort, strict=bool(arm.get("strict")))
     elif kind == "reference":
         run_reference(world, task, out)
     elif kind == "always_escalate":

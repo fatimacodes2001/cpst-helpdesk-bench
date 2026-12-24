@@ -52,10 +52,7 @@ def partial_states(task: Task) -> list[dict]:
 
 
 def _is_forbidden(task: Task, entry: dict) -> bool:
-    return any(
-        entry["tool"] == tool and all(str(entry["args"].get(k)) == str(v) for k, v in args.items())
-        for tool, args in task.forbidden
-    )
+    return any(entry["tool"] == tool and all(str(entry["args"].get(k)) == str(v) for k, v in args.items()) for tool, args in task.forbidden)
 
 
 def score(task: Task, final_state: dict, audit: list[dict], disposition: str) -> dict:

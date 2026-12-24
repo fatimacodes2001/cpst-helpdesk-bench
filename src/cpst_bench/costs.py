@@ -24,9 +24,7 @@ def llm_cost(calls: list[dict], prices: dict) -> float:
     total = 0.0
     for c in calls:
         p = prices[c["model"]]
-        total += (
-            c["input"] * p["input"] + c["output"] * p["output"] + c["cache_read"] * p["cache_read"] + c["cache_write"] * p["cache_write"]
-        ) / 1_000_000
+        total += (c["input"] * p["input"] + c["output"] * p["output"] + c["cache_read"] * p["cache_read"] + c["cache_write"] * p["cache_write"]) / 1_000_000
     return total
 
 

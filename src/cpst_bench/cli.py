@@ -1,0 +1,77 @@
+"""Command line entry point.
+
+cpst-bench run     --config configs/nvidia.yaml --out runs/nvidia
+cpst-bench judge   --config configs/nvidia.yaml --out runs/nvidia     runtime verifier over stored runs
+cpst-bench report  --config configs/nvidia.yaml --out runs/nvidia     rebuild the report, no model calls
+cpst-bench freeze  --out runs/nvidia                                  failed runs become regression cases
+cpst-bench tasks                                                      list the tickets
+cpst-bench models  --config configs/nvidia.yaml --provider nvidia     list a provider's model ids
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import yaml
+
+from .llm import load_dotenv
+from .report import do_report
+from .runner import do_judge, do_run, freeze_failures
+from .tasks import TASKS
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="cpst-bench")
+    parser.add_argument("command", choices=["run", "report", "tasks", "models", "judge", "freeze"])
+    parser.add_argument("--provider", help="for `models`: which provider in the config to list")
+    parser.add_argument("--config", default="configs/nvidia.yaml")
+    parser.add_argument("--out", default="runs/nvidia")
+    parser.add_argument("--arms", help="comma separated subset of arms")
+    parser.add_argument("--limit", type=int, help="only the first N tickets")
+    parser.add_argument("--trials", type=int)
+    parser.add_argument("--workers", type=int, help="parallel requests, overrides the config")
+    parser.add_argument("--max-usd", type=float, default=30.0, help="stop starting new runs once model spend in this folder passes this")
+    args = parser.parse_args()
+    load_dotenv()
+    cfg = yaml.safe_load(Path(args.config).read_text())
+    if args.workers:
+        cfg["workers"] = args.workers
+    if args.command == "tasks":
+        for t in TASKS:
+            print(f"{t.id} [{t.category}] {t.disposition:9} writes={len(t.expected)}  {t.note}")
+    elif args.command == "models":
+        import os
+
+        import openai
+
+        spec = cfg["providers"][args.provider]
+        client = openai.OpenAI(base_url=spec["base_url"], api_key=os.environ[spec["api_key_env"]])
+        print("\n".join(sorted(m.id for m in client.models.list())))
+    elif args.command == "freeze":
+        dest = Path("tests/fixtures/recorded_failures.jsonl")
+        print(f"{freeze_failures(Path(args.out), dest)} distinct failures written to {dest}")
+    elif args.command == "judge":
+        do_judge(cfg, Path(args.out), args.trials, args.max_usd, arms=args.arms.split(",") if args.arms else None)
+        write_reports(cfg, Path(args.out))
+    elif args.command == "run":
+        arms = args.arms.split(",") if args.arms else list(cfg["arms"])
+        do_run(cfg, Path(args.out), arms, args.limit, args.trials or cfg["trials"], args.max_usd)
+        write_reports(cfg, Path(args.out))
+    else:
+        write_reports(cfg, Path(args.out))
+
+
+def write_reports(cfg: dict, out_dir: Path) -> None:
+    """Write every report the config defines (one over all arms if it defines none) and print the first."""
+    reports = cfg.get("reports") or {"REPORT.md": {}}
+    for i, (name, spec) in enumerate(reports.items()):
+        text = do_report(cfg, out_dir, only=spec.get("arms"), max_trials=spec.get("trials"), name=name, title=spec.get("title", "Results"))
+        if i == 0:
+            print(text)
+        else:
+            print(f"also wrote {out_dir / name}")
+
+
+if __name__ == "__main__":
+    main()

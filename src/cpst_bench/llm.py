@@ -58,12 +58,12 @@ STOP_REASONS = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tok
 class OpenAICompatLLM:
     """Any endpoint that implements OpenAI chat completions with tool calling."""
 
-    def __init__(self, base_url=None, api_key=None, rpm=None, structured="json_schema", max_tokens=8192, timeout=90, client=None):
+    def __init__(self, base_url=None, api_key=None, rpm=None, structured="json_schema", max_tokens=8192, timeout=90, max_retries=4, client=None):
         if client is None:
             import openai
 
             # a short timeout with retries: free endpoints sometimes queue a request for minutes
-            client = openai.OpenAI(base_url=base_url, api_key=api_key, max_retries=4, timeout=timeout)
+            client = openai.OpenAI(base_url=base_url, api_key=api_key, max_retries=max_retries, timeout=timeout)
         self.client = client
         self.structured = structured  # json_schema, json_object, or tool (the schema as a forced tool call)
         self.max_tokens = max_tokens
@@ -92,7 +92,9 @@ class OpenAICompatLLM:
             kwargs["response_format"] = {"type": "json_schema", "json_schema": {"name": "ticket_request", "schema": schema, "strict": True}}
         elif schema and self.structured == "tool":
             # Some hosts are slow or unreliable at constrained JSON but good at tool calls.
-            kwargs["tools"] = [{"type": "function", "function": {"name": "submit_request", "description": "Record what the customer is asking for.", "parameters": schema}}]
+            kwargs["tools"] = [
+                {"type": "function", "function": {"name": "submit_request", "description": "Record what the customer is asking for.", "parameters": schema}}
+            ]
             kwargs["tool_choice"] = {"type": "function", "function": {"name": "submit_request"}}
         elif schema:
             kwargs["response_format"] = {"type": "json_object"}
@@ -139,9 +141,7 @@ def to_openai_messages(system: str, messages: list[dict]) -> list[dict]:
         if isinstance(content, str):
             out.append({"role": m["role"], "content": content})
         elif m["role"] == "assistant":
-            calls = [
-                {"id": b.id, "type": "function", "function": {"name": b.name, "arguments": json.dumps(b.input)}} for b in content if b.type == "tool_use"
-            ]
+            calls = [{"id": b.id, "type": "function", "function": {"name": b.name, "arguments": json.dumps(b.input)}} for b in content if b.type == "tool_use"]
             msg = {"role": "assistant", "content": "".join(b.text for b in content if b.type == "text")}
             if calls:
                 msg["tool_calls"] = calls
@@ -183,7 +183,15 @@ def build_llm(cfg: dict, arms: list[str]) -> Router | None:
             key = os.environ.get(spec["api_key_env"])
             if not key:
                 raise SystemExit(f"provider {name}: environment variable {spec['api_key_env']} is not set")
-            providers[name] = OpenAICompatLLM(spec["base_url"], key, spec.get("rpm"), spec.get("structured", "json_schema"), spec.get("max_tokens", 8192), spec.get("timeout", 90))
+            providers[name] = OpenAICompatLLM(
+                spec["base_url"],
+                key,
+                spec.get("rpm"),
+                spec.get("structured", "json_schema"),
+                spec.get("max_tokens", 8192),
+                spec.get("timeout", 90),
+                spec.get("max_retries", 4),
+            )
         else:
             raise SystemExit(f"provider {name}: unknown kind {spec['kind']}")
     return Router(providers, model_provider)
