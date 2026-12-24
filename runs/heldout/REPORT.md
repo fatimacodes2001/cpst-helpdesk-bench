@@ -43,17 +43,17 @@ For each ticket: every stored extraction is run through the typed path's code. W
 
 | variant | handed to a person per 100 tickets | unsafe writes per 100 | failed per 100 | token cost / ticket | CPST (95% interval) |
 |---|---|---|---|---|---|
-| extract, version 1 | 43.1 | 6.94 | 7.64 | $0.0004 | $7.15 ($2.13 to $17.48) |
-| extract, version 2 | 56.9 | 6.94 | 0.00 | $0.0004 | $6.18 ($2.11 to $14.84) |
-| extract, version 3 | 63.9 | 0.00 | 0.00 | $0.0004 | $2.56 ($1.81 to $3.31) |
-| cascade as designed (version 1, every abstention to the agent loop) | 31.8 | 18.19 | 7.64 | $0.0011 | $15.22 ($5.58 to $33.07) |
-| cascade, version 1 with the routing rule | 43.1 | 6.94 | 7.64 | $0.0005 | $7.16 ($2.13 to $17.48) |
-| cascade, version 2 without the routing rule | 31.8 | 18.19 | 0.00 | $0.0014 | $12.68 ($4.11 to $26.75) |
-| cascade, version 2 with the routing rule | 49.3 | 6.94 | 0.00 | $0.0006 | $5.85 ($1.83 to $14.52) |
+| extract, version 1 | 43.1 | 6.94 | 7.64 | $0.0004 | $7.15 ($2.29 to $17.48) |
+| extract, version 2 | 56.9 | 6.94 | 0.00 | $0.0004 | $6.18 ($2.19 to $14.84) |
+| extract, version 3 | 63.9 | 0.00 | 0.00 | $0.0004 | $2.56 ($1.81 to $3.28) |
+| cascade as designed (version 1, every abstention to the agent loop) | 31.8 | 18.19 | 7.64 | $0.0011 | $15.22 ($5.75 to $33.70) |
+| cascade, version 1 with the routing rule | 43.1 | 6.94 | 7.64 | $0.0005 | $7.16 ($2.29 to $17.48) |
+| cascade, version 2 without the routing rule | 31.8 | 18.19 | 0.00 | $0.0014 | $12.68 ($4.56 to $27.14) |
+| cascade, version 2 with the routing rule | 49.3 | 6.94 | 0.00 | $0.0006 | $5.85 ($2.00 to $14.52) |
 | cascade, version 3 with the routing rule | 56.2 | 0.00 | 0.00 | $0.0006 | $2.25 ($1.75 to $2.75) |
 | guarded tool calling | 32.1 | 11.67 | 0.00 | $0.0016 | $8.06 ($2.00 to $17.34) |
 
-Cascade as designed minus guarded tool calling: $7.16 ($0.6757 to $21.20), above zero in 100% of resamples.
+Cascade as designed minus guarded tool calling: $7.16 ($0.8217 to $21.91), above zero in 100% of resamples.
 
 ## Paired comparisons, as run
 
@@ -268,7 +268,7 @@ A retry-style check that needs no rule about invoices: extract the ticket severa
 
 ## The price of an unsafe write
 
-CPST as run when the assumed price of an unsafe write changes. An arm that happened to make none does not move, which is another reason to read the pooled estimate. The hand-off price scales every arm's CPST almost in proportion, and no run here was charged the failed-ticket price, so neither changes the order.
+CPST as run when the assumed price of an unsafe write changes. An arm that happened to make none does not move, which is another reason to read the pooled estimate. The hand-off price scales every arm's CPST almost in proportion, so it does not change the order.
 
 | arm | unsafe write = $0 | unsafe write = $50.00 | unsafe write = $200.00 | unsafe write = $1,000.00 |
 |---|---|---|---|---|

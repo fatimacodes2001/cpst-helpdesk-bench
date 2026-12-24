@@ -197,8 +197,9 @@ def pooled_variants(ext: dict, loop: dict, category: dict, rounds: int = 1000) -
     samples = defaultdict(list)
     for _ in range(rounds):
         draw = [t for ids in strata for t in rng.choices(ids, k=len(ids))]
-        ext_s = {t: rng.choices(ext[t], k=len(ext[t])) for t in set(draw)}
-        loop_s = {t: rng.choices(loop[t], k=len(loop[t])) if loop[t] else [] for t in set(draw)}
+        drawn = sorted(set(draw))  # a fixed order, so the same seed gives the same intervals in every process
+        ext_s = {t: rng.choices(ext[t], k=len(ext[t])) for t in drawn}
+        loop_s = {t: rng.choices(loop[t], k=len(loop[t])) if loop[t] else [] for t in drawn}
         for name, s in evaluate(ext_s, loop_s, draw).items():
             samples[name].append(s["cpst"])
     rows = []

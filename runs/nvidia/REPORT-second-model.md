@@ -151,7 +151,7 @@ Tickets where some model arm missed at least one trial. The other 25 of 34 ticke
 
 ## The price of an unsafe write
 
-CPST as run when the assumed price of an unsafe write changes. An arm that happened to make none does not move, which is another reason to read the pooled estimate. The hand-off price scales every arm's CPST almost in proportion, and no run here was charged the failed-ticket price, so neither changes the order.
+CPST as run when the assumed price of an unsafe write changes. An arm that happened to make none does not move, which is another reason to read the pooled estimate. The hand-off price scales every arm's CPST almost in proportion, so it does not change the order.
 
 | arm | unsafe write = $0 | unsafe write = $50.00 | unsafe write = $200.00 | unsafe write = $1,000.00 |
 |---|---|---|---|---|

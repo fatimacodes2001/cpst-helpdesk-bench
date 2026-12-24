@@ -843,7 +843,8 @@ def do_report(
             "## The price of an unsafe write",
             "",
             "CPST as run when the assumed price of an unsafe write changes. An arm that happened to make none does not move, which is another reason to read the pooled estimate. "
-            "The hand-off price scales every arm's CPST almost in proportion, and no run here was charged the failed-ticket price, so neither changes the order.",
+            "The hand-off price scales every arm's CPST almost in proportion, so it does not change the order."
+            + (" No run here was charged the failed-ticket price." if not any(agg[a]["n_failed"] for a in arms) else ""),
             "",
             "| arm | " + " | ".join(f"unsafe write = {money(v)}" for v in grid) + " |",
             "|---|" + "---|" * len(grid),

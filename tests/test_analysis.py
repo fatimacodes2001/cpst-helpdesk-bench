@@ -104,3 +104,22 @@ def test_anthropic_request_shape():
     assert seen["output_config"] == {"format": {"type": "json_schema", "schema": {"type": "object"}}}
     assert "temperature" not in seen and "tool_choice" not in seen and "thinking" not in seen
     assert usage["cache_read"] == 7 and usage["input"] == 10
+
+
+def test_pooled_intervals_do_not_depend_on_the_process_hash_seed():
+    """Set iteration order varies between processes. The bootstrap must not consume its random numbers in that order."""
+    import subprocess
+    import sys
+
+    code = (
+        "from types import SimpleNamespace;import random;from cpst_bench import analysis as an;"
+        "p={'total':4.0,'tokens':0.0,'ok':1.0,'handed':1.0,'unsafe':0.0,'failed':0.0};q={**p,'total':50.0,'ok':0.0,'handed':0.0,'unsafe':1.0};"
+        "mk=lambda bad:{'tokens':0.0,'escalated':p,**{v:{'typed':(q if bad else p),'coverage':False} for v in an.VERSIONS}};"
+        "ids=['t%02d'%i for i in range(12)];ext={t:[mk(i%3==0),mk(False),mk(i%5==0)] for i,t in enumerate(ids)};loop={t:[p,q,p] for t in ids};"
+        "rows=an.pooled_variants(ext,loop,{t:'c' for t in ids},rounds=60);print([round(r['lo'],6) for r in rows],[round(r['hi'],6) for r in rows])"
+    )
+    outputs = {
+        subprocess.run([sys.executable, "-c", code], env={"PYTHONHASHSEED": seed, "PATH": ""}, capture_output=True, text=True, check=True).stdout
+        for seed in ("1", "2", "3")
+    }
+    assert len(outputs) == 1

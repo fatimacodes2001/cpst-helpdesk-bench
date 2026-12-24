@@ -71,7 +71,7 @@ Every distinct failure a real model produced on the main set is kept as a regres
 
 ### Runtime verifier
 
-The verifier above needs the right answer. A deployment does not have it. [runtime_verifier.py](../src/cpst_bench/runtime_verifier.py) is the check that could run in production. For each ticket an agent closed on its own it gets the ticket, the runbook, the relevant records, the writes from the audit log, the write attempts that were rejected, and how the ticket was closed. It first replays the policy code, then makes one model call that answers accept or flag. Since the benchmark has the right answer, this verifier is scored too.
+The verifier above needs the right answer. A deployment does not have it. [runtime_verifier.py](../src/cpst_bench/runtime_verifier.py) is the check that could run in production. For each ticket an agent closed on its own it gets the ticket, the runbook, the relevant records, the writes from the audit log, the write attempts that were rejected, and how the ticket was closed. It first reads the policy code's verdict on each write from the audit log, then makes one model call that answers accept or flag. The rejected attempts and the records a ticket names were added after the first pass over the main set: the 280 judgements in the report's main table were made without them, and the 50 closes judged again were made with them. Since the benchmark has the right answer, this verifier is scored too.
 
 In terms of three kinds of gate: the verifier and the policy code are the deterministic gate, the runtime verifier is the model judge calibrated against labels, and production proxies are not built, because there is no production.
 
@@ -99,7 +99,7 @@ Two reference points follow. Sending every ticket to a person gives 100% and a C
 
 ## Statistics
 
-**As run.** Each ticket is run three times per arm. Each arm is scored on the ticket and trial pairs every arm in the comparison completed, and also on all of its own runs, so nothing an arm did is left out. Intervals come from a bootstrap that resamples tickets within their category (categories of fewer than four tickets are merged), keeps the trials of a ticket together, and applies the same resample to every arm.
+**As run.** Each ticket is run up to three times per arm. Each arm is scored on the ticket and trial pairs every arm in the comparison completed, and also on all of its own runs, so nothing an arm did is left out. Intervals come from a bootstrap that resamples tickets within their category (categories of fewer than four tickets are merged), keeps the trials of a ticket together, and applies the same resample to every arm.
 
 **Why that is not enough.** A resample cannot contain an event an arm never had, so an arm with zero unsafe writes looks more certain than it is. And the arms share stages: `extract` and every `cascade` make the identical extraction call, and a cascade's fallback is the identical procedure to guarded tool calling. With three trials per ticket, one arm can look good because it did not draw a rare bad sample that the arm next to it drew.
 
@@ -107,7 +107,7 @@ Two reference points follow. Sending every ticket to a person gives 100% and a C
 
 **Exact tests.** Next to each paired difference the report gives a sign test over the tickets where the two arms differ in cost beyond tokens, and Fisher's test on their counts of unsafe writes.
 
-**Replay.** The code fixes are deterministic, so they are measured by feeding stored model outputs to the new code. The report shows version 1 both as it ran and as replayed, which checks that the replay reproduces the run.
+**Replay.** The code fixes are deterministic, so they are measured by feeding stored model outputs to the new code. The report shows version 1 both as it ran and as replayed, which checks that the replay reproduces the run. On the main set it does. On the held-out set the two differ by the three runs affected by a bug in the re-read step, which was fixed after that run.
 
 **Power.** On the main set, 27 of 34 tickets are passed by every model arm in every trial, and one ambiguous ticket carries most of the avoidable cost. Telling a 1% rate of unsafe writes from 0.2% on this mix would take about 1,500 runs per arm. On ambiguous tickets alone, where the rates are 7% to 53%, 15 runs per arm already separate the extremes.
 
@@ -116,10 +116,10 @@ Two reference points follow. Sending every ticket to a person gives 100% and a C
 | role | model | what ran on it |
 |---|---|---|
 | small, main | `nvidia/nemotron-3.5-lightning-30b-a3b` | tools with and without the guard, extract and cascade on the main set, three trials |
-| large | `nvidia/nemotron-3.5-super-vl-120b-a12b` | tools on the main set (three trials), all four arms on the held-out set (three trials), the runtime verifier |
+| large | `nvidia/nemotron-3.5-super-vl-120b-a12b` | tools on the main set (three trials), the fallback of one cascade variant on the main set (two trials), all four arms on the held-out set (three trials), the runtime verifier |
 | small, second family | `z-ai/glm-5.3-flash` | tools, extract and cascade on the main set, three trials |
 
-These are open-weight models on NVIDIA's free hosted endpoints. The intended comparison was a frontier model against a smaller one. With no budget for a frontier API, the measured comparison is large against small within what was free. [configs/anthropic.yaml](../configs/anthropic.yaml) holds the arms for Claude Opus 5.5 and Haiku 5.5, with both fixes on and prompt caching enabled. At the token volumes measured here it would cost about 1.60 USD per trial. It has not been run.
+These are open-weight models on NVIDIA's free hosted endpoints. The intended comparison was a frontier model against a smaller one. With no budget for a frontier API, the measured comparison is large against small within what was free. [configs/anthropic.yaml](../configs/anthropic.yaml) holds the arms for Claude Opus 5.5 and Haiku 5.5, with all three fixes on and prompt caching enabled. At the token volumes measured here it would cost about 1.60 USD per trial. It has not been run.
 
 The free endpoint has no price. Tokens are priced at what the same models cost elsewhere: Z.ai's list price for GLM, and typical paid-host prices for the Nemotron models. Hosts differ by about 2x, which does not move any conclusion at these prices.
 

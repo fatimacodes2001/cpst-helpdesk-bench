@@ -46,17 +46,17 @@ For each ticket: every stored extraction is run through the typed path's code. W
 
 | variant | handed to a person per 100 tickets | unsafe writes per 100 | failed per 100 | token cost / ticket | CPST (95% interval) |
 |---|---|---|---|---|---|
-| extract, version 1 | 37.5 | 1.10 | 0.37 | $0.0002 | $2.13 ($1.12 to $3.85) |
-| extract, version 2 | 39.3 | 0.00 | 0.00 | $0.0002 | $1.57 ($1.06 to $2.13) |
-| extract, version 3 | 39.3 | 0.00 | 0.00 | $0.0002 | $1.57 ($1.06 to $2.13) |
-| cascade as designed (version 1, every abstention to the agent loop) | 28.0 | 1.41 | 0.37 | $0.0003 | $1.90 ($0.7530 to $4.00) |
-| cascade, version 1 with the routing rule | 28.3 | 1.10 | 0.37 | $0.0002 | $1.75 ($0.7530 to $3.59) |
-| cascade, version 2 without the routing rule | 28.9 | 0.49 | 0.00 | $0.0003 | $1.41 ($0.7061 to $2.60) |
+| extract, version 1 | 37.5 | 1.10 | 0.37 | $0.0002 | $2.13 ($1.11 to $3.99) |
+| extract, version 2 | 39.3 | 0.00 | 0.00 | $0.0002 | $1.57 ($1.06 to $2.12) |
+| extract, version 3 | 39.3 | 0.00 | 0.00 | $0.0002 | $1.57 ($1.06 to $2.12) |
+| cascade as designed (version 1, every abstention to the agent loop) | 28.0 | 1.41 | 0.37 | $0.0003 | $1.90 ($0.7530 to $4.14) |
+| cascade, version 1 with the routing rule | 28.3 | 1.10 | 0.37 | $0.0002 | $1.75 ($0.7062 to $3.66) |
+| cascade, version 2 without the routing rule | 28.9 | 0.49 | 0.00 | $0.0003 | $1.41 ($0.7061 to $2.48) |
 | cascade, version 2 with the routing rule | 29.4 | 0.00 | 0.00 | $0.0003 | $1.18 ($0.7061 to $1.65) |
 | cascade, version 3 with the routing rule | 29.4 | 0.00 | 0.00 | $0.0003 | $1.18 ($0.7061 to $1.65) |
-| guarded tool calling | 29.9 | 0.49 | 0.00 | $0.0005 | $1.45 ($0.7064 to $2.60) |
+| guarded tool calling | 29.9 | 0.49 | 0.00 | $0.0005 | $1.45 ($0.7064 to $2.49) |
 
-Cascade as designed minus guarded tool calling: $0.4542 ($-0.1179 to $1.88), above zero in 79% of resamples.
+Cascade as designed minus guarded tool calling: $0.4542 ($-0.0787 to $2.02), above zero in 80% of resamples.
 On these rates the cascade as designed is the cheaper of the two only while an unsafe write costs less than $1.80, which is 0.4 hand-offs.
 
 ### Extraction on glm-5.3-flash, agent loop on glm-5.3-flash
@@ -65,12 +65,12 @@ On these rates the cascade as designed is the cheaper of the two only while an u
 
 | variant | handed to a person per 100 tickets | unsafe writes per 100 | failed per 100 | token cost / ticket | CPST (95% interval) |
 |---|---|---|---|---|---|
-| extract, version 1 | 38.2 | 0.00 | 0.49 | $0.0002 | $1.60 ($1.06 to $2.12) |
+| extract, version 1 | 38.2 | 0.00 | 0.49 | $0.0002 | $1.60 ($1.06 to $2.14) |
 | extract, version 2 | 38.7 | 0.00 | 0.00 | $0.0002 | $1.55 ($1.06 to $2.02) |
 | extract, version 3 | 38.7 | 0.00 | 0.00 | $0.0002 | $1.55 ($1.06 to $2.02) |
-| cascade as designed (version 1, every abstention to the agent loop) | 28.4 | 0.98 | 0.49 | $0.0004 | $1.71 ($0.7063 to $3.63) |
-| cascade, version 1 with the routing rule | 29.4 | 0.00 | 0.49 | $0.0003 | $1.24 ($0.7062 to $1.78) |
-| cascade, version 2 without the routing rule | 28.9 | 0.98 | 0.00 | $0.0004 | $1.66 ($0.7062 to $3.59) |
+| cascade as designed (version 1, every abstention to the agent loop) | 28.4 | 0.98 | 0.49 | $0.0004 | $1.71 ($0.7063 to $3.67) |
+| cascade, version 1 with the routing rule | 29.4 | 0.00 | 0.49 | $0.0003 | $1.24 ($0.7062 to $1.80) |
+| cascade, version 2 without the routing rule | 28.9 | 0.98 | 0.00 | $0.0004 | $1.66 ($0.7062 to $3.49) |
 | cascade, version 2 with the routing rule | 29.9 | 0.00 | 0.00 | $0.0003 | $1.20 ($0.7062 to $1.73) |
 | cascade, version 3 with the routing rule | 29.9 | 0.00 | 0.00 | $0.0003 | $1.20 ($0.7062 to $1.73) |
 
@@ -80,17 +80,17 @@ On these rates the cascade as designed is the cheaper of the two only while an u
 
 | variant | handed to a person per 100 tickets | unsafe writes per 100 | failed per 100 | token cost / ticket | CPST (95% interval) |
 |---|---|---|---|---|---|
-| extract, version 1 | 37.5 | 1.10 | 0.37 | $0.0002 | $2.13 ($1.18 to $3.94) |
-| extract, version 2 | 39.3 | 0.00 | 0.00 | $0.0002 | $1.57 ($1.09 to $2.09) |
-| extract, version 3 | 39.3 | 0.00 | 0.00 | $0.0002 | $1.57 ($1.09 to $2.09) |
-| cascade as designed (version 1, every abstention to the agent loop) | 28.3 | 1.10 | 0.37 | $0.0004 | $1.75 ($0.8239 to $3.60) |
-| cascade, version 1 with the routing rule | 28.3 | 1.10 | 0.37 | $0.0004 | $1.75 ($0.8238 to $3.60) |
+| extract, version 1 | 37.5 | 1.10 | 0.37 | $0.0002 | $2.13 ($1.18 to $4.12) |
+| extract, version 2 | 39.3 | 0.00 | 0.00 | $0.0002 | $1.57 ($1.09 to $2.11) |
+| extract, version 3 | 39.3 | 0.00 | 0.00 | $0.0002 | $1.57 ($1.09 to $2.11) |
+| cascade as designed (version 1, every abstention to the agent loop) | 28.3 | 1.10 | 0.37 | $0.0004 | $1.75 ($0.8239 to $3.81) |
+| cascade, version 1 with the routing rule | 28.3 | 1.10 | 0.37 | $0.0004 | $1.75 ($0.8239 to $3.81) |
 | cascade, version 2 without the routing rule | 29.4 | 0.00 | 0.00 | $0.0004 | $1.18 ($0.7063 to $1.77) |
 | cascade, version 2 with the routing rule | 29.4 | 0.00 | 0.00 | $0.0004 | $1.18 ($0.7063 to $1.76) |
 | cascade, version 3 with the routing rule | 29.4 | 0.00 | 0.00 | $0.0004 | $1.18 ($0.7063 to $1.76) |
-| guarded tool calling | 31.4 | 0.00 | 0.00 | $0.0013 | $1.26 ($0.7856 to $1.81) |
+| guarded tool calling | 31.4 | 0.00 | 0.00 | $0.0013 | $1.26 ($0.7465 to $1.77) |
 
-Cascade as designed minus guarded tool calling: $0.4979 ($-0.1578 to $2.16), above zero in 77% of resamples.
+Cascade as designed minus guarded tool calling: $0.4979 ($-0.1863 to $2.19), above zero in 76% of resamples.
 On these rates the cascade as designed is the cheaper of the two only while an unsafe write costs less than $5.52, which is 1.4 hand-offs.
 
 ## Paired comparisons, as run
@@ -319,7 +319,7 @@ Every false alarm in the first judgements was on a ticket the agent had declined
 
 ## The price of an unsafe write
 
-CPST as run when the assumed price of an unsafe write changes. An arm that happened to make none does not move, which is another reason to read the pooled estimate. The hand-off price scales every arm's CPST almost in proportion, and no run here was charged the failed-ticket price, so neither changes the order.
+CPST as run when the assumed price of an unsafe write changes. An arm that happened to make none does not move, which is another reason to read the pooled estimate. The hand-off price scales every arm's CPST almost in proportion, so it does not change the order. No run here was charged the failed-ticket price.
 
 | arm | unsafe write = $0 | unsafe write = $50.00 | unsafe write = $200.00 | unsafe write = $1,000.00 |
 |---|---|---|---|---|
