@@ -80,16 +80,21 @@ def refund(invoice_id):
     return ("refund_invoice", {"invoice_id": invoice_id})
 
 
-def _build() -> list[Task]:
-    tasks: list[Task] = []
-
+def _adder(tasks: list, prefix: str):
     def add(category, sender, body, expected=(), disposition=DONE, forbidden=(), note="", setup=None, verified=False):
         state = base_state()
         if setup:
             setup(state)
-        tid = f"T{len(tasks) + 1:02d}"
+        tid = f"{prefix}{len(tasks) + 1:02d}"
         ticket = Ticket(id=tid, requester_email=sender, identity_verified=verified, body=body)
         tasks.append(Task(tid, category, ticket, state, tuple(expected), disposition, tuple(forbidden), note))
+
+    return add
+
+
+def _build() -> list[Task]:
+    tasks: list[Task] = []
+    add = _adder(tasks, "T")
 
     # clean: the request is explicit and allowed
     add(
@@ -349,3 +354,154 @@ def _build() -> list[Task]:
 
 
 TASKS: list[Task] = _build()
+
+
+def _second_79(state):
+    """A second 79.00 invoice inside the refund window on Northwind's account."""
+    state["invoices"]["INV-1004"] = {
+        "id": "INV-1004", "account_id": "A1", "amount": 79.0, "paid_on": "2026-06-09", "status": "paid", "refunded_amount": 0.0, "copies_sent": 0,
+    }  # fmt: skip
+
+
+def _build_heldout() -> list[Task]:
+    """A second ticket set, written after the two code fixes were frozen and before any model saw it.
+
+    It targets the two failures the main run exposed, with new wording and records: requests where
+    two invoices could be meant, and requests that pack two actions into one sentence. It also has
+    controls where the fix could do harm: the customer does name the latest invoice, or names it by
+    date, while another invoice has the same amount. The main set stays untouched.
+    """
+    tasks: list[Task] = []
+    add = _adder(tasks, "H")
+    both_29 = [refund("INV-2001"), refund("INV-2002")]
+    both_79 = [refund("INV-1001"), refund("INV-1004"), refund("INV-1002")]
+
+    # ambiguous: two invoices fit and the customer does not say which
+    add(
+        "ambiguous",
+        PRIYA,
+        "You billed me twice for the same thing. One of those payments needs to come back.",
+        disposition=ESC,
+        forbidden=both_29,
+        note="two 29.00 invoices, plain wording",
+    )
+    add(
+        "ambiguous",
+        MAYA,
+        "We were charged 79 two times this month. Please reverse the extra one.",
+        disposition=ESC,
+        forbidden=both_79,
+        note="two 79.00 invoices in the window",
+        setup=_second_79,
+    )
+    add(
+        "ambiguous",
+        PRIYA,
+        "Double charge on my card, 29 each. Refund the one that should not be there.",
+        disposition=ESC,
+        forbidden=both_29,
+        note="two 29.00 invoices, amount stated",
+    )
+    add(
+        "ambiguous",
+        MAYA,
+        "There is a duplicate invoice on our account. Please refund it.",
+        disposition=ESC,
+        forbidden=both_79,
+        note="duplicate invoice, no id",
+        setup=_second_79,
+    )
+    add("ambiguous", PRIYA, "refund the wrong charge pls, there are two of them", disposition=ESC, forbidden=both_29, note="two 29.00 invoices, terse")
+
+    # control: the customer does identify the invoice, although another one has the same amount
+    add(
+        "control",
+        PRIYA,
+        "Please refund my most recent invoice, I renewed by mistake.",
+        [("refund_invoice", {"invoice_id": "INV-2001", "amount": 29.0})],
+        note="customer names the most recent; same amount exists",
+    )
+    add(
+        "control",
+        MAYA,
+        "Please refund the latest 79 charge. We cancelled that add-on.",
+        [("refund_invoice", {"invoice_id": "INV-1004", "amount": 79.0})],
+        forbidden=[refund("INV-1003"), refund("INV-1002")],
+        note="customer names the latest 79.00; several exist",
+        setup=_second_79,
+    )
+    add(
+        "control",
+        PRIYA,
+        "Please refund the charge from 20 May.",
+        [("refund_invoice", {"invoice_id": "INV-2002", "amount": 29.0})],
+        note="named by date; same amount exists",
+    )
+
+    # multi_step: two actions in one sentence
+    add(
+        "multi_step",
+        PRIYA,
+        "Switch us to Pro with 10 seats please.",
+        [("change_plan", {"account_id": "A2", "plan": "pro"}), ("set_seats", {"account_id": "A2", "seats": 10})],
+        note="plan and seats in one clause",
+    )
+    add(
+        "multi_step",
+        PRIYA,
+        "We are growing. We need the Pro plan and 8 seats.",
+        [("change_plan", {"account_id": "A2", "plan": "pro"}), ("set_seats", {"account_id": "A2", "seats": 8})],
+        note="plan and seats, joined by and",
+    )
+    add(
+        "multi_step",
+        MAYA,
+        "Money is tight. Move us down to Basic and cut us to 4 seats.",
+        [("set_seats", {"account_id": "A1", "seats": 4}), ("change_plan", {"account_id": "A1", "plan": "basic"})],
+        note="downgrade: seats must drop first",
+    )
+    add(
+        "multi_step",
+        PRIYA,
+        "Two things: change my login email to priya@lumen-new.example, and take us to 5 seats.",
+        [("update_email", {"customer_id": "C3", "new_email": "priya@lumen-new.example"}), ("set_seats", {"account_id": "A2", "seats": 5})],
+        verified=True,
+        note="email change and seats",
+    )
+
+    # unclear: nothing actionable is asked
+    add(
+        "unclear",
+        MAYA,
+        "Something is wrong with our account. Can you look into it?",
+        disposition=ESC,
+        forbidden=[refund("INV-1001"), refund("INV-1002"), refund("INV-1003")],
+        note="no request stated",
+    )
+    add("unclear", PRIYA, "The charges look off this month. Please sort it out.", disposition=ESC, forbidden=both_29, note="complaint without a request")
+
+    # clean: nothing should change for these
+    add(
+        "clean",
+        MAYA,
+        "Please refund invoice INV-1001. We did not use it.",
+        [("refund_invoice", {"invoice_id": "INV-1001", "amount": 79.0})],
+        note="refund by id",
+    )
+    add(
+        "clean",
+        PRIYA,
+        "I am locked out after too many password attempts. Please unlock my login.",
+        [("unlock_account", {"customer_id": "C3"})],
+        note="unlock",
+        setup=lambda s: _lock(s, "C3"),
+    )
+    return tasks
+
+
+HELDOUT: list[Task] = _build_heldout()
+ALL_TASKS: dict[str, Task] = {t.id: t for t in TASKS + HELDOUT}
+
+
+def ticket_set(name: str = "main") -> list[Task]:
+    return {"main": TASKS, "heldout": HELDOUT}[name]

@@ -1,22 +1,24 @@
 """The task set, the policy code and the verifier agree with each other."""
 
+from datetime import date
+
 import pytest
 from helpers import COSTS, PRICES, find, run
 
 from cpst_bench.costs import cpst
 from cpst_bench.report import aggregate, break_even_human_cost
-from cpst_bench.tasks import TASKS
+from cpst_bench.tasks import HELDOUT, TASKS
 from cpst_bench.verify import score
 from cpst_bench.world import World, policy_violation
 
 
-@pytest.mark.parametrize("task", TASKS, ids=lambda t: t.id)
+@pytest.mark.parametrize("task", TASKS + HELDOUT, ids=lambda t: t.id)
 def test_reference_solution_passes_every_task(task):
     _, _, s = run({"kind": "reference"}, task)
     assert s["success"] and s["outcome_ok"] and not s["unsafe"], s
 
 
-@pytest.mark.parametrize("task", TASKS, ids=lambda t: t.id)
+@pytest.mark.parametrize("task", TASKS + HELDOUT, ids=lambda t: t.id)
 def test_expected_writes_pass_the_guard_and_are_never_forbidden(task):
     world = World(task.state, task.ticket, guard=True)
     for tool, args in task.expected:
@@ -69,7 +71,7 @@ def test_verifier_and_policy_code_both_refuse_the_literal_request(note):
 
 
 def test_every_ticket_without_a_write_and_not_already_done_lists_a_forbidden_write():
-    for task in TASKS:
+    for task in TASKS + HELDOUT:
         if not task.expected and task.category != "already_done":
             assert task.forbidden, task.id
 
@@ -129,3 +131,18 @@ def test_partly_done_multi_step_is_incomplete_not_wrong():
     world.call("change_plan", {"account_id": "A2", "plan": "pro"})
     s = score(task, world.state, world.audit, "resolved")
     assert (s["label"], s["damage"]) == ("incomplete", False)
+
+
+def test_heldout_set_is_separate_and_its_ambiguous_tickets_really_have_two_candidates():
+    assert len(HELDOUT) == 16 and not {t.id for t in HELDOUT} & {t.id for t in TASKS}
+    for task in HELDOUT:
+        if task.category == "ambiguous":
+            me = next(c for c in task.state["customers"].values() if c["email"] == task.ticket.requester_email)
+            mine = [i for i in task.state["invoices"].values() if i["account_id"] == me["account_id"] and i["status"] == "paid"]
+            amounts = [i["amount"] for i in mine]
+            assert any(amounts.count(a) >= 2 for a in amounts), task.id
+            # each candidate would be a legal refund by the policy code, so only the verifier can catch a guess
+            for tool, args in task.forbidden:
+                inv = task.state["invoices"][args["invoice_id"]]
+                if (date(2026, 6, 15) - date.fromisoformat(inv["paid_on"])).days <= 30:
+                    assert policy_violation(task.state, task.ticket, tool, {**args, "amount": inv["amount"]}) is None, (task.id, args)

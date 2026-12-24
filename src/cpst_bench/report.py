@@ -14,7 +14,7 @@ from . import runtime_verifier as rv
 from .agents import COVERAGE_REASONS, plan
 from .costs import cpst, llm_cost, run_cost
 from .runner import LLM_KINDS, attempt_counts, load_judgements, load_traces
-from .tasks import TASKS
+from .tasks import ALL_TASKS
 from .verify import score
 from .world import World
 
@@ -55,7 +55,7 @@ def bootstrap(per_arm: dict, prices: dict, costs: dict, rounds: int = 2000) -> d
     resample is applied to every arm, so differences between arms are paired by ticket. Trials of
     one ticket stay together because they are not independent.
     """
-    category = {t.id: t.category for t in TASKS}
+    category = {tid: t.category for tid, t in ALL_TASKS.items()}
     cells = {}
     for arm, runs in per_arm.items():
         by_task = defaultdict(list)
@@ -334,7 +334,7 @@ def verifier_section(per_arm: dict, own_runs: dict, judgements: list[dict], pric
 
 def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trials: int | None = None, name: str = "REPORT.md", title: str = "Results") -> str:
     """Build one report. `only` and `max_trials` restrict it to some arms and to the first trials."""
-    tasks = {t.id: t for t in TASKS}
+    tasks = ALL_TASKS
     prices, costs = cfg["prices"], cfg["costs"]
     records = [r for r in load_traces(out_dir / "traces.jsonl") if (only is None or r["arm"] in only) and (max_trials is None or r["trial"] < max_trials)]
     errored = [r for r in records if r.get("error")]
@@ -454,7 +454,7 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
                 + f" | {attempts[a]['errored']} of {attempts[a]['all']} | {money(llm_cost(attempts[a]['lost_calls'], prices))} | {odd} |"
             )
 
-    categories = list(dict.fromkeys(t.category for t in TASKS))
+    categories = list(dict.fromkeys(tasks[t].category for t in used))
     L += [
         "",
         "## Strict success by ticket type",

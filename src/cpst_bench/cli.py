@@ -17,7 +17,7 @@ import yaml
 from .llm import load_dotenv
 from .report import do_report
 from .runner import do_judge, do_run, freeze_failures
-from .tasks import TASKS
+from .tasks import ticket_set
 
 
 def main() -> None:
@@ -36,7 +36,7 @@ def main() -> None:
     if args.workers:
         cfg["workers"] = args.workers
     if args.command == "tasks":
-        for t in TASKS:
+        for t in ticket_set(cfg.get("tickets", "main")):
             print(f"{t.id} [{t.category}] {t.disposition:9} writes={len(t.expected)}  {t.note}")
     elif args.command == "freeze":
         dest = Path("tests/fixtures/recorded_failures.jsonl")

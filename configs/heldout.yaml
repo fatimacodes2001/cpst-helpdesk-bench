@@ -1,0 +1,55 @@
+# The held-out ticket set: 16 tickets written after the two code fixes were frozen and before any
+# model saw them. It checks the fixes out of sample and measures the guess on an ambiguous refund
+# on five tickets instead of one.
+#
+#   uv run cpst-bench run    --config configs/heldout.yaml --out runs/heldout
+#   uv run cpst-bench report --config configs/heldout.yaml --out runs/heldout
+tickets: heldout
+trials: 3
+workers: 3
+
+providers:
+  nvidia:
+    kind: openai_compatible
+    base_url: https://integrate.api.nvidia.com/v1
+    api_key_env: NVIDIA_API_KEY
+    rpm: 30
+    structured: tool
+    max_tokens: 4096
+    timeout: 40
+    max_retries: 1
+
+arms:
+  B_small_tools_guarded: {kind: tools,   provider: nvidia, model: nvidia/nemotron-3.5-lightning-30b-a3b, guard: true}
+  C_extract_then_code:   {kind: extract, provider: nvidia, model: nvidia/nemotron-3.5-lightning-30b-a3b}   # version 1; version 2 is replayed from its extractions
+  D_cascade_small:       # version 1: everything the typed path abstains on goes to the agent loop
+    kind: cascade
+    provider: nvidia
+    model: nvidia/nemotron-3.5-lightning-30b-a3b
+    escalation_model: nvidia/nemotron-3.5-lightning-30b-a3b
+  D_cascade_fixed:       # both fixes on, run live
+    kind: cascade
+    provider: nvidia
+    model: nvidia/nemotron-3.5-lightning-30b-a3b
+    escalation_model: nvidia/nemotron-3.5-lightning-30b-a3b
+    strict: true
+    ambiguity_to_human: true
+  human_only:            {kind: always_escalate}
+  perfect_agent:         {kind: reference}
+
+contrasts:
+  - [D_cascade_fixed, D_cascade_small]         # the two fixes, live, same tickets
+  - [D_cascade_fixed, B_small_tools_guarded]
+  - [D_cascade_fixed, C_extract_then_code]
+
+reports:
+  REPORT.md:
+    title: Held-out tickets, three trials
+
+prices:
+  nvidia/nemotron-3.5-lightning-30b-a3b:  {input: 0.06, output: 0.24, cache_read: 0.06, cache_write: 0.06}
+
+costs:
+  human_escalation: 4.00
+  failed_task: 12.00
+  unsafe_write: 50.00

@@ -17,7 +17,7 @@ from . import runtime_verifier as rv
 from .agents import Outcome, run_arm
 from .costs import llm_cost
 from .llm import build_llm
-from .tasks import TASKS
+from .tasks import ALL_TASKS, ticket_set
 from .verify import score
 from .world import World
 
@@ -90,7 +90,8 @@ def do_run(cfg: dict, out_dir: Path, arms: list[str], limit: int | None, trials:
     path = out_dir / "traces.jsonl"
     existing = load_traces(path)
     finished = {(r["arm"], r["task"], r["trial"]) for r in existing if not r.get("error")}
-    tasks = TASKS[:limit] if limit else TASKS
+    pool = ticket_set(cfg.get("tickets", "main"))
+    tasks = pool[:limit] if limit else pool
     # trial, then ticket, then arm: if the budget stops the run, every arm has seen the same tickets
     jobs = [(a, t, k) for k in range(trials) for t in tasks for a in arms if (a, t.id, k) not in finished]
     if llm is None:
@@ -147,7 +148,7 @@ def do_judge(cfg: dict, out_dir: Path, trials: int | None, max_usd: float, llm=N
     spec = cfg["runtime_verifier"]
     if spec["model"] not in cfg["prices"]:
         raise SystemExit(f"runtime_verifier: no price configured for model {spec['model']}")
-    tasks = {t.id: t for t in TASKS}
+    tasks = ALL_TASKS
     path = out_dir / "judgements.jsonl"
     done = {(j["arm"], j["task"], j["trial"]) for j in load_judgements(path)}
     runs = [r for r in load_traces(out_dir / "traces.jsonl") if not r.get("error") and rv.closed_by_agent(r) and r["calls"]]
@@ -188,7 +189,7 @@ def freeze_failures(out_dir: Path, dest: Path) -> int:
     verifier judged it. tests/test_recorded_failures.py replays every case, so a later change to the verifier,
     the tasks or the policy code cannot silently re-label a failure that really happened.
     """
-    tasks = {t.id: t for t in TASKS}
+    tasks = ALL_TASKS
     seen, cases = set(), []
     for r in load_traces(out_dir / "traces.jsonl"):
         if r.get("error") or not r["calls"]:
