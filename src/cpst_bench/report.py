@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from . import runtime_verifier as rv
-from .agents import plan
+from .agents import COVERAGE_REASONS, plan
 from .costs import cpst, llm_cost, run_cost
 from .runner import LLM_KINDS, attempt_counts, load_judgements, load_traces
 from .tasks import TASKS
@@ -94,39 +94,108 @@ def money(x: float | None) -> str:
     return f"${x:,.2f}" if abs(x) >= 1 else f"${x:.4f}"
 
 
-def replay_section(per_arm: dict, tasks: dict) -> list[str]:
-    """Replay every recorded extraction through version 2 of the planning code. No model is called.
+def _as_escalated(run: dict, task, keep_phases=None) -> dict:
+    """The same run if the code had handed the ticket to a person instead: nothing written, earlier model calls kept."""
+    calls = [c for c in run["calls"] if keep_phases is None or c["phase"] in keep_phases]
+    twin = {**run, "disposition": "escalated", "audit": [], "final_state": task.state, "stage2": False, "calls": calls}
+    twin["score"] = score(task, twin["final_state"], twin["audit"], twin["disposition"])
+    return twin
 
-    Version 2 differs from version 1 only in code, so feeding it the exact model outputs that
-    version 1 saw isolates the change: any difference in outcome is caused by the code.
+
+def replay_section(all_runs: list[dict], cfg: dict, tasks: dict, prices: dict, costs: dict) -> list[str]:
+    """Two code changes made after the first full run, measured by replaying stored model outputs.
+
+    Both changes are deterministic, so no model is called: the stored extraction, or the stored reason
+    the typed path abstained, is fed to the new code. Any difference in outcome is caused by the code.
+    Every finished run in traces.jsonl is used, not only the runs in this report's paired set.
     """
-    total, rows, were_failures = 0, [], 0
-    for arm, runs in per_arm.items():
-        for r in runs:
-            data = r.get("extraction")
-            if not isinstance(data, dict):
-                continue
-            total += 1
-            task = tasks[r["task"]]
-            v1, _ = plan(World(task.state, task.ticket), task.ticket, data)
-            v2, reason = plan(World(task.state, task.ticket), task.ticket, data, strict=True)
-            if v1 is not None and v2 is None:
-                were_failures += not r["score"]["success"]
-                was = r["score"]["label"] or "correct"
-                rows.append(f"- {arm} {r['task']} trial {r['trial']}: version 1 closed it as {r['disposition']} ({was}). Version 2 abstains: {reason}.")
-    if not total:
+    kinds = {a: spec["kind"] for a, spec in cfg["arms"].items()}
+    typed = [r for r in all_runs if isinstance(r.get("extraction"), dict)]
+    if not typed:
         return []
-    L = ["", "## Version 2 of the typed path, by replay", ""]
+    L = ["", "## Two fixes, measured by replay", ""]
     L.append(
-        "Version 1 of the code that executes an extraction ignores fields it does not expect. Version 2 abstains unless it accounts for every field the model filled in. "
-        "The two differ only in code, so instead of sampling the model again, every recorded extraction is replayed through version 2. No model is called."
+        "Two changes were made after the first full run. Both are code only, so they are measured by replaying stored model outputs through the new code. "
+        "No model is called, and any difference in outcome is caused by the code. Every finished run in `traces.jsonl` is used, including runs outside this report's paired set. "
+        "Both changes were written after seeing these runs, so the gains are in-sample."
+    )
+
+    # 1. version 2 of the typed path
+    changed = []
+    for r in typed:
+        task = tasks[r["task"]]
+        v1, _ = plan(World(task.state, task.ticket), task.ticket, r["extraction"])
+        v2, reason = plan(World(task.state, task.ticket), task.ticket, r["extraction"], strict=True)
+        if v1 is not None and v2 is None:
+            changed.append((r, reason))
+    failures = sum(not r["score"]["success"] for r, _ in changed)
+    L += ["", "### Version 2 of the typed path", ""]
+    L.append(
+        "Version 1 executes whatever the extraction says. Version 2 abstains in two cases: the extraction has a field the code would ignore, "
+        'or it asks to refund "the latest" invoice when another invoice for the same amount exists.'
     )
     L.append("")
     L.append(
-        f"{total} recorded extractions replayed. Version 2 changes the plan for {len(rows)} of them: {were_failures} that failed under version 1 "
-        f"and {len(rows) - were_failures} that were correct. The other {total - len(rows)} are handled identically."
+        f"{len(typed)} stored extractions replayed. Version 2 changes the plan for {len(changed)}: {failures} that failed under version 1 and {len(changed) - failures} that had been handled correctly."
     )
-    return L + [""] + rows if rows else L
+    L.append("")
+    for r, reason in changed:
+        L.append(
+            f"- {r['arm']} {r['task']} trial {r['trial']}: version 1 closed it as {r['disposition']} ({r['score']['label'] or 'correct'}). Version 2 abstains: {reason}."
+        )
+    extract_arms = [a for a in cfg["arms"] if kinds[a] == "extract" and any(r["arm"] == a for r in typed)]
+    if extract_arms:
+        L += [
+            "",
+            "For the extract arms an abstention is a hand-off, so version 2's outcome is exact:",
+            "",
+            "| arm | runs | unsafe writes v1 | CPST v1 | unsafe writes v2 | CPST v2 |",
+            "|---|---|---|---|---|---|",
+        ]
+        hit = {id(r) for r, _ in changed}
+        for a in extract_arms:
+            runs = [r for r in all_runs if r["arm"] == a]
+            v2runs = [_as_escalated(r, tasks[r["task"]]) if id(r) in hit else r for r in runs]
+            g1, g2 = aggregate(runs, prices, costs), aggregate(v2runs, prices, costs)
+            L.append(f"| {a} | {g1['n']} | {g1['n_unsafe']} | {money(cpst(g1['total'], g1['ok']))} | {g2['n_unsafe']} | {money(cpst(g2['total'], g2['ok']))} |")
+
+    # 2. routing rule for the cascade
+    cascade_arms = [a for a in cfg["arms"] if kinds[a] == "cascade" and any(r["arm"] == a and r["stage2"] for r in all_runs)]
+    if cascade_arms:
+        L += ["", "### Routing rule for the cascade", ""]
+        L.append(
+            "The cascade sends every ticket the typed path abstains on to the agent loop. The typed path abstains for two different reasons: "
+            "the request is outside what the code covers, or the request itself is unclear. "
+            "The rule: only coverage abstentions go to the agent loop. An unclear request goes to a person. "
+            "The last column adds version 2's check for two invoices of the same amount, which makes the typed path abstain as unclear instead of refunding one. "
+            "Runs where version 2 abstains over an ignored field would go to the agent loop and need a model call, so they are left as they ran."
+        )
+        L += [
+            "",
+            "| arm | fallback runs after a coverage abstention | hand-offs they saved | unsafe writes | fallback runs after an unclear request | hand-offs they saved | unsafe writes | CPST as run | CPST with the rule | CPST with the rule and version 2 |",
+            "|---|---|---|---|---|---|---|---|---|---|",
+        ]
+        for a in cascade_arms:
+            runs = [r for r in all_runs if r["arm"] == a]
+            groups = {True: [], False: []}
+            for r in runs:
+                if r["stage2"]:
+                    reason = r["summary"].split("]")[0].replace("[stage 2 after: ", "")
+                    groups[reason in COVERAGE_REASONS].append(r)
+            unclear = {id(r) for r in groups[False]}
+            ruled = [_as_escalated(r, tasks[r["task"]], keep_phases={"extract"}) if id(r) in unclear else r for r in runs]
+            newly_unclear = {id(r) for r, reason in changed if r["arm"] == a and reason not in COVERAGE_REASONS}
+            both = [_as_escalated(r, tasks[r["task"]], keep_phases={"extract"}) if id(r) in unclear | newly_unclear else r for r in runs]
+            g1, g2, g3 = aggregate(runs, prices, costs), aggregate(ruled, prices, costs), aggregate(both, prices, costs)
+
+            def cells(rs):
+                saved = sum(r["score"]["outcome_ok"] and not r["score"]["handed"] for r in rs)
+                return f"{len(rs)} | {saved} | {sum(r['score']['unsafe'] for r in rs)}"
+
+            L.append(
+                f"| {a} | {cells(groups[True])} | {cells(groups[False])} | {money(cpst(g1['total'], g1['ok']))} | {money(cpst(g2['total'], g2['ok']))} | {money(cpst(g3['total'], g3['ok']))} |"
+            )
+    return L
 
 
 def routing_section(per_arm: dict, model_arms: list[str], prices: dict, costs: dict) -> list[str]:
@@ -278,6 +347,11 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
     for r in runs:
         r["score"] = score(tasks[r["task"]], r["final_state"], r["audit"], r["disposition"])
     own_runs = {a: [r for r in runs if r["arm"] == a] for a in arms}  # everything the arm finished
+    every_arm: dict = {}
+    for r in load_traces(out_dir / "traces.jsonl"):
+        if not r.get("error") and r["arm"] in cfg["arms"]:
+            r["score"] = score(tasks[r["task"]], r["final_state"], r["audit"], r["disposition"])
+            every_arm.setdefault(r["arm"], []).append(r)
     runs = [r for r in runs if r["arm"] in arms and (r["task"], r["trial"]) in common]
     per_arm = {a: [r for r in runs if r["arm"] == a] for a in arms}
     agg = {a: aggregate(per_arm[a], prices, costs) for a in arms}
@@ -292,7 +366,7 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
     )
     if errored or dropped:
         L.append(
-            f"Not in the paired tables: {len(errored)} runs that hit an API error and {dropped} finished runs whose ticket and trial pair is missing in some other arm. "
+            f"Not in the paired tables: {len(errored)} run(s) that hit an API error and {dropped} finished run(s) whose ticket and trial pair is missing in some other arm. "
             "The last two columns of the first table show each arm on all of its own finished runs, so nothing an arm did is left out."
         )
     L.append(
@@ -321,20 +395,24 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
 
     contrasts = [c for c in cfg.get("contrasts", []) if c[0] in arms and c[1] in arms]
     if contrasts:
-        L += ["", "## Paired comparisons", "", "Same tickets in both arms. Difference is first minus second; negative means the first is cheaper.", ""]
-        L.append(
-            "| first | second | CPST difference (95% CI) | share of resamples where first is cheaper | tickets only first gets right | tickets only second gets right |"
-        )
-        L.append("|---|---|---|---|---|---|")
+        L += [
+            "",
+            "## Paired comparisons",
+            "",
+            "Same tickets in both arms. Difference is first minus second; negative means the first is cheaper. "
+            "The interval comes from resampling tickets. It cannot contain an event an arm never had, so an arm with zero unsafe writes looks more certain than it is.",
+            "",
+        ]
+        L.append("| first | second | CPST difference (95% CI) | tickets only first gets right | tickets only second gets right |")
+        L.append("|---|---|---|---|---|")
         for a, b in contrasts:
             diffs = [x[0] - y[0] for x, y in zip(boot[a], boot[b]) if x[0] != float("inf") and y[0] != float("inf")]
             lo, hi = interval(diffs) if diffs else (None, None)
-            wins = sum(d < 0 for d in diffs) / len(diffs) if diffs else 0.0
             passes = {arm: Counter(r["task"] for r in per_arm[arm] if r["score"]["success"]) for arm in (a, b)}
             only_a = sum(passes[a][t] > passes[b][t] for t in used)
             only_b = sum(passes[b][t] > passes[a][t] for t in used)
             point = cpst(agg[a]["total"], agg[a]["ok"]) - cpst(agg[b]["total"], agg[b]["ok"])
-            L.append(f"| {a} | {b} | {money(point)} ({money(lo)} to {money(hi)}) | {wins:.0%} | {only_a} | {only_b} |")
+            L.append(f"| {a} | {b} | {money(point)} ({money(lo)} to {money(hi)}) | {only_a} | {only_b} |")
 
     L += [
         "",
@@ -355,12 +433,12 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
             "",
             "## Model cost, latency and endpoint reliability",
             "",
-            "Cost per phase is over all runs. Latency is model time per ticket, summed over its calls. An attempt is one try at a (ticket, trial); attempts that died on a timeout or rate limit were retried and are not scored.",
+            "Cost per phase is over all runs. Latency is model time per ticket, summed over its calls, on a free shared endpoint: it says more about the host than about the models. An attempt is one try at a (ticket, trial). Attempts that died on a timeout or rate limit were retried and are not scored; the tokens they had already used are the retry cost.",
             "",
             "| arm | "
             + " | ".join(phases)
-            + " | sent to stage 2 | model calls / ticket | median seconds / ticket | p90 seconds / ticket | attempts lost to API errors | truncated or refused calls |",
-            "|---|" + "---|" * (len(phases) + 6),
+            + " | sent to stage 2 | model calls / ticket | median seconds / ticket | p90 seconds / ticket | attempts lost to API errors | token cost of lost attempts | truncated or refused calls |",
+            "|---|" + "---|" * (len(phases) + 7),
         ]
         attempts = attempt_counts(out_dir / "traces.jsonl")
         for a in arms:
@@ -373,7 +451,7 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
                 f"| {a} | "
                 + " | ".join(cells)
                 + f" | {sum(r['stage2'] for r in per_arm[a]) / n:.0%} | {len(calls) / n:.1f} | {quantile(secs, 0.5):.0f} | {quantile(secs, 0.9):.0f}"
-                + f" | {attempts[a]['errored']} of {attempts[a]['all']} | {odd} |"
+                + f" | {attempts[a]['errored']} of {attempts[a]['all']} | {money(llm_cost(attempts[a]['lost_calls'], prices))} | {odd} |"
             )
 
     categories = list(dict.fromkeys(t.category for t in TASKS))
@@ -443,7 +521,7 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
         if len(failed) > 80:
             L.append(f"- and {len(failed) - 80} more in traces.jsonl")
 
-    L += replay_section(per_arm, tasks)
+    L += replay_section([r for rs in every_arm.values() for r in rs], cfg, tasks, prices, costs)
 
     model_arms = [a for a in arms if cfg["arms"][a]["kind"] in LLM_KINDS]
     if len(model_arms) > 1:
@@ -459,14 +537,13 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
     L += ["", "## How the result depends on the assumed prices", "", "CPST per arm when one assumed price changes and the other two stay as configured.", ""]
     sweeps = [("human_escalation", [1.0, 2.0, 4.0, 8.0, 16.0]), ("failed_task", [0.0, 4.0, 12.0, 40.0]), ("unsafe_write", [0.0, 50.0, 200.0, 1000.0])]
     for price, grid in sweeps:
+        rows = {a: [money(cpst(g["total"], g["ok"])) for v in grid for g in [aggregate(per_arm[a], prices, {**costs, price: v})]] for a in arms}
+        if all(len(set(cells)) == 1 for cells in rows.values()):
+            L += [f"{price}: no arm's CPST changes with this price on these runs, because no run was charged it.", ""]
+            continue
         L.append("| arm | " + " | ".join(f"{price} = {money(v)}" for v in grid) + " |")
         L.append("|---|" + "---|" * len(grid))
-        for a in arms:
-            cells = []
-            for v in grid:
-                g = aggregate(per_arm[a], prices, {**costs, price: v})
-                cells.append(money(cpst(g["total"], g["ok"])))
-            L.append(f"| {a} | " + " | ".join(cells) + " |")
+        L += [f"| {a} | " + " | ".join(cells) + " |" for a, cells in rows.items()]
         L.append("")
 
     text = "\n".join(L).rstrip() + "\n"

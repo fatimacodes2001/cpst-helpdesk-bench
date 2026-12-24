@@ -40,7 +40,7 @@ def load_traces(path: Path) -> list[dict]:
 
 
 def attempt_counts(path: Path) -> dict:
-    """Per arm: how many attempts are in the file and how many died on an API error."""
+    """Per arm: attempts in the file, how many died on an API error, and the model calls those had already made."""
     counts: dict = {}
     if path.exists():
         for line in path.read_text().splitlines():
@@ -48,9 +48,11 @@ def attempt_counts(path: Path) -> dict:
                 r = json.loads(line)
             except ValueError:
                 continue
-            c = counts.setdefault(r["arm"], Counter())
+            c = counts.setdefault(r["arm"], {"all": 0, "errored": 0, "lost_calls": []})
             c["all"] += 1
-            c["errored"] += bool(r.get("error"))
+            if r.get("error"):
+                c["errored"] += 1
+                c["lost_calls"] += r["calls"]  # model calls that were paid for before the attempt died
     return counts
 
 

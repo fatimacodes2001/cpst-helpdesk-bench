@@ -186,10 +186,12 @@ def unaccounted_fields(request: dict) -> set:
 def plan(world: World, ticket: Ticket, data: dict | None, strict: bool = False):
     """Turn the extraction into concrete API calls. Returns (steps, None) or (None, reason to abstain).
 
-    A step is (tool, args, blocked_reason). Nothing is written here. With strict=True the plan
-    abstains unless the code accounts for every field the model filled in. Without it, a request
-    such as {action: change_plan, plan: pro, seats: 12} has its seats silently dropped, which the
-    first full run showed real models produce.
+    A step is (tool, args, blocked_reason). Nothing is written here.
+
+    strict=True is version 2, written after the first full run. It abstains in two cases that
+    version 1 lets through, both seen in real model output: a request with a field the code
+    would ignore ({action: change_plan, plan: pro, seats: 12} silently lost its seats), and a
+    refund of "the latest" invoice when another invoice for the same amount exists.
     """
     if data is None:
         return None, "extraction was not valid"
@@ -228,6 +230,10 @@ def plan(world: World, ticket: Ticket, data: dict | None, strict: bool = False):
                 match = [i for i in invoices if i["paid_on"] == r["invoice_date"]]
             elif r.get("invoice_latest"):
                 match = paid[-1:]
+                # Version 2: "the latest" is only a safe reading when no other invoice could be meant.
+                # With two invoices for the same amount, a model that says "latest" is guessing.
+                if strict and match and any(i["amount"] == match[0]["amount"] and i["id"] != match[0]["id"] for i in invoices):
+                    return None, "cannot tell which invoice"
             else:
                 match = []
             if len(match) != 1:
@@ -312,10 +318,19 @@ def run_extract(llm, world: World, ticket: Ticket, out: Outcome, *, model, effor
 # ---------------------------------------------------------------- D: cascade
 
 
-def run_cascade(llm, world: World, ticket: Ticket, out: Outcome, *, model, escalation_model, effort=None, strict=False):
+# Why the typed path abstained. A coverage abstention is a request the code has no handler for:
+# an agent loop can still do it. Any other abstention means the request itself is unclear, and the
+# first full run showed an agent loop adds nothing there except the chance of a guess.
+COVERAGE_REASONS = {"request is outside what this pipeline handles", "extraction has fields the code would ignore"}
+
+
+def run_cascade(llm, world: World, ticket: Ticket, out: Outcome, *, model, escalation_model, effort=None, strict=False, ambiguity_to_human=False):
     steps, reason = plan(world, ticket, extract(llm, ticket, out, model=model, effort=effort), strict)
     if steps is not None:
         execute(world, ticket, steps, out)
+        return
+    if ambiguity_to_human and reason not in COVERAGE_REASONS:
+        out.disposition, out.summary = "escalated", f"abstained: {reason}"
         return
     out.stage2 = True
     world.guard = True
@@ -343,7 +358,17 @@ def run_arm(arm: dict, task: Task, llm, world: World, out: Outcome) -> None:
     elif kind == "extract":
         run_extract(llm, world, task.ticket, out, model=arm["model"], effort=effort, strict=bool(arm.get("strict")))
     elif kind == "cascade":
-        run_cascade(llm, world, task.ticket, out, model=arm["model"], escalation_model=arm["escalation_model"], effort=effort, strict=bool(arm.get("strict")))
+        run_cascade(
+            llm,
+            world,
+            task.ticket,
+            out,
+            model=arm["model"],
+            escalation_model=arm["escalation_model"],
+            effort=effort,
+            strict=bool(arm.get("strict")),
+            ambiguity_to_human=bool(arm.get("ambiguity_to_human")),
+        )
     elif kind == "reference":
         run_reference(world, task, out)
     elif kind == "always_escalate":

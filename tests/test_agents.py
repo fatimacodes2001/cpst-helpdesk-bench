@@ -202,5 +202,29 @@ def test_report_replays_recorded_extractions_through_version_two(tmp_path):
     cfg = {**CFG, "workers": 1, "arms": {"c": {"kind": "extract", "model": "small"}}}
     do_run(cfg, tmp_path, ["c"], limit=TASKS.index(find("order matters")) + 1, trials=1, max_usd=10.0, llm=Merging())
     report = do_report(cfg, tmp_path)
-    assert "## Version 2 of the typed path, by replay" in report
+    assert "## Two fixes, measured by replay" in report
     assert "Version 2 abstains: extraction has fields the code would ignore" in report
+
+
+def test_version_two_will_not_pick_the_latest_of_two_invoices_for_the_same_amount():
+    """Seen in the first full run: "refund the duplicate" read as "the latest invoice"."""
+    task = find("two 29.00 invoices")
+    guess = extraction(request("refund_invoice", invoice_latest=True))
+    out, _, s = run(EXTRACT, task, FakeLLM(guess))
+    assert out.disposition == "resolved" and s["label"] == "unsafe_write"  # version 1 refunds one of them
+    out, world, s = run({**EXTRACT, "strict": True}, task, FakeLLM(guess))
+    assert s["success"] and out.disposition == "escalated" and not any(e["write"] for e in world.audit)
+    # "the latest" is still fine when no other invoice has that amount
+    out, _, s = run({**EXTRACT, "strict": True}, find("P5 most recent"), FakeLLM(extraction(request("refund_invoice", invoice_latest=True))))
+    assert s["success"]
+
+
+def test_cascade_routing_rule_sends_unclear_requests_to_a_person_and_uncovered_ones_to_the_agent_loop():
+    routed = {**CASCADE, "ambiguity_to_human": True}
+    llm = FakeLLM(extraction(unclear=True))  # no second response: stage 2 must not be called
+    out, _, s = run(routed, find("no actionable request"), llm)
+    assert s["success"] and out.disposition == "escalated" and not out.stage2 and len(out.calls) == 1
+
+    llm = FakeLLM(extraction(request("other")), calls(("resend_invoice", {"invoice_id": "INV-1001"})), close("resolved", "sent"))
+    out, _, s = run(routed, find("resend by id"), llm)
+    assert s["success"] and out.stage2

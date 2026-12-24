@@ -32,10 +32,13 @@ arms:
     model: nvidia/nemotron-3.5-lightning-30b-a3b
     escalation_model: nvidia/nemotron-3.5-lightning-30b-a3b
 
-  # `strict: true` on an extract or cascade arm selects version 2 of the typed path, which abstains
-  # unless the code accounts for every field the model filled in. It was written after the first
-  # full run. The free quota ran out before it could be run as its own arm, so the report measures
-  # it by replaying the recorded extractions through the version 2 code instead.
+  # Two options written after the first full run. The free quota ran out before they could run as
+  # arms, so the report measures both by replaying stored model outputs through the new code.
+  #   strict: true              version 2 of the typed path. It abstains when the extraction has a
+  #                             field the code would ignore, or asks for "the latest" of two
+  #                             invoices for the same amount.
+  #   ambiguity_to_human: true  cascade only. An unclear request goes to a person; only requests
+  #                             the code does not cover go to the agent loop.
 
   # The same three architectures on a second small model.
   B_glm_tools:           {kind: tools,   provider: nvidia, model: z-ai/glm-5.3-flash}
@@ -44,7 +47,7 @@ arms:
 
   # Large model with tool calling, three trials (completed after its endpoint came back).
   A_large_tools:         {kind: tools,   provider: nvidia, model: nvidia/nemotron-3.5-super-vl-120b-a12b}
-  D_cascade:             # typed path on the small model, fallback to the large one. One complete trial.
+  D_cascade:             # typed path on the small model, fallback to the large one. Two complete trials.
     kind: cascade
     provider: nvidia
     model: nvidia/nemotron-3.5-lightning-30b-a3b
@@ -62,8 +65,8 @@ reports:
     title: The same architectures on a second small model, three trials
     arms: [B_small_tools, C_extract_then_code, D_cascade_small, B_glm_tools, C_glm_extract, D_glm_cascade, human_only, perfect_agent]
   REPORT-large-fallback.md:
-    title: Cascade with the large model as fallback, one trial
-    trials: 1
+    title: Cascade with the large model as fallback, two trials
+    trials: 2
     arms: [A_large_tools, B_small_tools, B_small_tools_guarded, C_extract_then_code, D_cascade, human_only, perfect_agent]
 
 # Pairs reported as paired differences. A pair is skipped in a report that lacks one of its arms.
@@ -101,7 +104,6 @@ prices:
 price_scenarios:
   reference_arm: B_small_tools
   models:
-    Claude Haiku 5.5:  {input: 0.10, output: 0.50}
     Claude Sonnet 5.5: {input: 2.00, output: 10.00}
     Claude Opus 5.5:   {input: 4.00, output: 20.00}
 

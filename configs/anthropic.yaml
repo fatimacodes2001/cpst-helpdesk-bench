@@ -20,10 +20,13 @@ arms:
   C_extract_then_code:
     kind: extract
     model: claude-haiku-5-5
+    strict: true                         # version 2 of the typed path
   D_cascade:
     kind: cascade
     model: claude-haiku-5-5              # extraction
-    escalation_model: claude-opus-5-5    # stage 2, for every ticket the typed path abstains on
+    escalation_model: claude-opus-5-5    # stage 2, for requests the code does not cover
+    strict: true
+    ambiguity_to_human: true             # an unclear request goes to a person, not to stage 2
   human_only:                            # every ticket goes to a person: the number to beat
     kind: always_escalate
   perfect_agent:                         # replays the expected outcome: the floor for this ticket mix

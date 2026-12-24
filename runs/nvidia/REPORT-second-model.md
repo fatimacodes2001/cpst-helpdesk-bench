@@ -1,7 +1,7 @@
 # The same architectures on a second small model, three trials
 
 784 runs: 8 arms on the same 98 ticket and trial pairs (34 tickets, 3 trial(s)). Outcomes are decided by the verifier from system state and the audit log, not by the agent.
-Not in the paired tables: 6 runs that hit an API error and 26 finished runs whose ticket and trial pair is missing in some other arm. The last two columns of the first table show each arm on all of its own finished runs, so nothing an arm did is left out.
+Not in the paired tables: 5 run(s) that hit an API error and 27 finished run(s) whose ticket and trial pair is missing in some other arm. The last two columns of the first table show each arm on all of its own finished runs, so nothing an arm did is left out.
 Assumed prices: human hand-off $4.00, failed ticket $12.00, unsafe write $50.00. Token cost is measured.
 
 ## CPST per arm
@@ -12,7 +12,7 @@ CPST = total cost / tickets that end correct. A ticket handed to a human with no
 |---|---|---|---|---|---|---|---|---|---|
 | B_small_tools | 99% | 69% | 30% | 1 | $0.0005 | $1.71 ($0.9172 to $2.90) | $0.7360 | 1 in 102 | $1.68 |
 | C_extract_then_code | 99% | 63% | 36% | 1 | $0.0002 | $1.96 ($1.24 to $2.75) | $0.8067 | 2 in 102 | $2.48 |
-| D_cascade_small | 100% | 70% | 30% | 0 | $0.0003 | $1.18 ($0.7202 to $1.67) | $0.0004 | 0 in 100 | $1.16 |
+| D_cascade_small | 100% | 70% | 30% | 0 | $0.0003 | $1.18 ($0.7202 to $1.67) | $0.0004 | 0 in 101 | $1.19 |
 | B_glm_tools | 99% | 67% | 32% | 1 | $0.0008 | $1.79 ($0.8896 to $3.17) | $0.7587 | 1 in 100 | $1.76 |
 | C_glm_extract | 100% | 63% | 37% | 0 | $0.0002 | $1.47 ($0.9798 to $1.96) | $0.0004 | 0 in 101 | $1.54 |
 | D_glm_cascade | 99% | 69% | 30% | 0 | $0.0003 | $1.32 ($0.8167 to $1.81) | $0.1769 | 1 in 101 | $1.80 |
@@ -21,16 +21,16 @@ CPST = total cost / tickets that end correct. A ticket handed to a human with no
 
 ## Paired comparisons
 
-Same tickets in both arms. Difference is first minus second; negative means the first is cheaper.
+Same tickets in both arms. Difference is first minus second; negative means the first is cheaper. The interval comes from resampling tickets. It cannot contain an event an arm never had, so an arm with zero unsafe writes looks more certain than it is.
 
-| first | second | CPST difference (95% CI) | share of resamples where first is cheaper | tickets only first gets right | tickets only second gets right |
-|---|---|---|---|---|---|
-| D_cascade_small | C_extract_then_code | $-0.7750 ($-1.43 to $-0.1600) | 100% | 4 | 0 |
-| B_glm_tools | B_small_tools | $0.0827 ($-1.12 to $1.25) | 37% | 1 | 3 |
-| C_glm_extract | C_extract_then_code | $-0.4893 ($-1.01 to $0) | 75% | 1 | 0 |
-| D_glm_cascade | D_cascade_small | $0.1360 ($0.0001 to $0.4151) | 0% | 0 | 1 |
-| D_glm_cascade | C_glm_extract | $-0.1497 ($-0.5304 to $0.2409) | 87% | 3 | 1 |
-| D_glm_cascade | B_glm_tools | $-0.4747 ($-1.61 to $0.2743) | 82% | 3 | 1 |
+| first | second | CPST difference (95% CI) | tickets only first gets right | tickets only second gets right |
+|---|---|---|---|---|
+| D_cascade_small | C_extract_then_code | $-0.7750 ($-1.43 to $-0.1600) | 4 | 0 |
+| B_glm_tools | B_small_tools | $0.0827 ($-1.12 to $1.25) | 1 | 3 |
+| C_glm_extract | C_extract_then_code | $-0.4893 ($-1.01 to $0) | 1 | 0 |
+| D_glm_cascade | D_cascade_small | $0.1360 ($0.0001 to $0.4151) | 0 | 1 |
+| D_glm_cascade | C_glm_extract | $-0.1497 ($-0.5304 to $0.2409) | 3 | 1 |
+| D_glm_cascade | B_glm_tools | $-0.4747 ($-1.61 to $0.2743) | 3 | 1 |
 
 ## Counts behind the CPST
 
@@ -47,18 +47,18 @@ Same tickets in both arms. Difference is first minus second; negative means the 
 
 ## Model cost, latency and endpoint reliability
 
-Cost per phase is over all runs. Latency is model time per ticket, summed over its calls. An attempt is one try at a (ticket, trial); attempts that died on a timeout or rate limit were retried and are not scored.
+Cost per phase is over all runs. Latency is model time per ticket, summed over its calls, on a free shared endpoint: it says more about the host than about the models. An attempt is one try at a (ticket, trial). Attempts that died on a timeout or rate limit were retried and are not scored; the tokens they had already used are the retry cost.
 
-| arm | act | extract | stage2 | sent to stage 2 | model calls / ticket | median seconds / ticket | p90 seconds / ticket | attempts lost to API errors | truncated or refused calls |
-|---|---|---|---|---|---|---|---|---|---|
-| B_small_tools | $0.0502 | $0 | $0 | 0% | 3.0 | 21 | 45 | 0 of 102 | 0 |
-| C_extract_then_code | $0 | $0.0184 | $0 | 0% | 1.0 | 14 | 26 | 0 of 102 | 0 |
-| D_cascade_small | $0 | $0.0178 | $0.0076 | 14% | 1.5 | 13 | 36 | 8 of 108 | 0 |
-| B_glm_tools | $0.0738 | $0 | $0 | 0% | 2.8 | 19 | 43 | 6 of 106 | 0 |
-| C_glm_extract | $0 | $0.0222 | $0 | 0% | 1.0 | 8 | 18 | 3 of 104 | 0 |
-| D_glm_cascade | $0 | $0.0218 | $0.0108 | 12% | 1.4 | 8 | 30 | 3 of 104 | 0 |
-| human_only | $0 | $0 | $0 | 0% | 0.0 | 0 | 0 | 0 of 102 | 0 |
-| perfect_agent | $0 | $0 | $0 | 0% | 0.0 | 0 | 0 | 0 of 102 | 0 |
+| arm | act | extract | stage2 | sent to stage 2 | model calls / ticket | median seconds / ticket | p90 seconds / ticket | attempts lost to API errors | token cost of lost attempts | truncated or refused calls |
+|---|---|---|---|---|---|---|---|---|---|---|
+| B_small_tools | $0.0502 | $0 | $0 | 0% | 3.0 | 21 | 45 | 0 of 102 | $0 | 0 |
+| C_extract_then_code | $0 | $0.0184 | $0 | 0% | 1.0 | 14 | 26 | 0 of 102 | $0 | 0 |
+| D_cascade_small | $0 | $0.0178 | $0.0076 | 14% | 1.5 | 13 | 36 | 15 of 116 | $0.0014 | 0 |
+| B_glm_tools | $0.0738 | $0 | $0 | 0% | 2.8 | 19 | 43 | 10 of 110 | $0.0010 | 0 |
+| C_glm_extract | $0 | $0.0222 | $0 | 0% | 1.0 | 8 | 18 | 5 of 106 | $0 | 0 |
+| D_glm_cascade | $0 | $0.0218 | $0.0108 | 12% | 1.4 | 8 | 30 | 5 of 106 | $0.0007 | 0 |
+| human_only | $0 | $0 | $0 | 0% | 0.0 | 0 | 0 | 0 of 102 | $0 | 0 |
+| perfect_agent | $0 | $0 | $0 | 0% | 0.0 | 0 | 0 | 0 of 102 | $0 | 0 |
 
 ## Strict success by ticket type
 
@@ -155,13 +155,39 @@ Out of 3 trial(s).
 - C_glm_extract T34 trial 1 (resend latest by paid date): over_escalation, closed as escalated. abstained: request is outside what this pipeline handles
 - C_glm_extract T12 trial 2 (unlock plus resend): over_escalation, closed as escalated. abstained: request is outside what this pipeline handles
 
-## Version 2 of the typed path, by replay
+## Two fixes, measured by replay
 
-Version 1 of the code that executes an extraction ignores fields it does not expect. Version 2 abstains unless it accounts for every field the model filled in. The two differ only in code, so instead of sampling the model again, every recorded extraction is replayed through version 2. No model is called.
+Two changes were made after the first full run. Both are code only, so they are measured by replaying stored model outputs through the new code. No model is called, and any difference in outcome is caused by the code. Every finished run in `traces.jsonl` is used, including runs outside this report's paired set. Both changes were written after seeing these runs, so the gains are in-sample.
 
-392 recorded extractions replayed. Version 2 changes the plan for 1 of them: 1 that failed under version 1 and 0 that were correct. The other 391 are handled identically.
+### Version 2 of the typed path
 
+Version 1 executes whatever the extraction says. Version 2 abstains in two cases: the extraction has a field the code would ignore, or it asks to refund "the latest" invoice when another invoice for the same amount exists.
+
+477 stored extractions replayed. Version 2 changes the plan for 6: 5 that failed under version 1 and 1 that had been handled correctly.
+
+- C_extract_then_code T29 trial 1: version 1 closed it as resolved (unsafe_write). Version 2 abstains: cannot tell which invoice.
+- C_extract_then_code T29 trial 2: version 1 closed it as resolved (unsafe_write). Version 2 abstains: cannot tell which invoice.
+- D_cascade T11 trial 1: version 1 closed it as resolved (incomplete). Version 2 abstains: extraction has fields the code would ignore.
+- D_cascade T29 trial 1: version 1 closed it as resolved (unsafe_write). Version 2 abstains: cannot tell which invoice.
+- D_cascade T05 trial 2: version 1 closed it as resolved (correct). Version 2 abstains: extraction has fields the code would ignore.
 - D_glm_cascade T11 trial 0: version 1 closed it as resolved (incomplete). Version 2 abstains: extraction has fields the code would ignore.
+
+For the extract arms an abstention is a hand-off, so version 2's outcome is exact:
+
+| arm | runs | unsafe writes v1 | CPST v1 | unsafe writes v2 | CPST v2 |
+|---|---|---|---|---|---|
+| C_extract_then_code | 102 | 2 | $2.48 | 0 | $1.53 |
+| C_glm_extract | 101 | 0 | $1.54 | 0 | $1.54 |
+
+### Routing rule for the cascade
+
+The cascade sends every ticket the typed path abstains on to the agent loop. The typed path abstains for two different reasons: the request is outside what the code covers, or the request itself is unclear. The rule: only coverage abstentions go to the agent loop. An unclear request goes to a person. The last column adds version 2's check for two invoices of the same amount, which makes the typed path abstain as unclear instead of refunding one. Runs where version 2 abstains over an ignored field would go to the agent loop and need a model call, so they are left as they ran.
+
+| arm | fallback runs after a coverage abstention | hand-offs they saved | unsafe writes | fallback runs after an unclear request | hand-offs they saved | unsafe writes | CPST as run | CPST with the rule | CPST with the rule and version 2 |
+|---|---|---|---|---|---|---|---|---|---|
+| D_cascade_small | 11 | 9 | 0 | 5 | 0 | 0 | $1.19 | $1.19 | $1.19 |
+| D_glm_cascade | 8 | 8 | 0 | 6 | 0 | 1 | $1.80 | $1.32 | $1.32 |
+| D_cascade | 6 | 6 | 0 | 3 | 0 | 0 | $1.97 | $1.97 | $1.30 |
 
 ## Routing headroom
 
@@ -181,7 +207,6 @@ Measured on B_small_tools: 5,230 input and 828 output tokens per ticket, $0.0005
 
 | model | tokens per ticket at list price | extra per ticket | hand-offs it must avoid per 1,000 tickets to break even | or failed tickets per 1,000 |
 |---|---|---|---|---|
-| Claude Haiku 5.5 | $0.0009 | $0.0004 | 0.1 | 0.0 |
 | Claude Sonnet 5.5 | $0.0187 | $0.0182 | 4.6 | 1.5 |
 | Claude Opus 5.5 | $0.0375 | $0.0370 | 9.2 | 3.1 |
 
@@ -193,9 +218,9 @@ A check that could run in production: no expected outcome, only the ticket, the 
 
 | arm | closed by agent and judged | bad closes | caught by tier 1 | caught by tier 1+2 | good closes flagged (false alarms) | verifier cost / judged run | trials fully judged | CPST without | CPST, check after the write | CPST, same check as a gate before the write |
 |---|---|---|---|---|---|---|---|---|---|---|
-| B_small_tools | 71 | 1 | 1 | 1 | 5 of 70 | $0.0007 | 2 | $1.97 | $2.28 | $1.48 |
+| B_small_tools | 72 | 1 | 1 | 1 | 6 of 71 | $0.0007 | 3 | $1.71 | $2.00 | $1.47 |
 | C_extract_then_code | 65 | 2 | 0 | 1 | 6 of 63 | $0.0008 | 3 | $1.96 | $2.25 | $1.71 |
-| D_cascade_small | 53 | 0 | 0 | 0 | 4 of 53 | $0.0007 | 2 | $1.19 | $1.43 | $1.43 |
+| D_cascade_small | 71 | 0 | 0 | 0 | 6 of 71 | $0.0007 | 3 | $1.18 | $1.43 | $1.43 |
 
 Check after the write: a flagged close goes to a human before it reaches the customer. That rescues a close that was incomplete or closed the wrong way, but a wrong or forbidden write has already happened and is still charged. A false alarm costs one human hand-off.
 

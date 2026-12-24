@@ -83,4 +83,4 @@ def test_price_projection_and_latency_sections(tmp_path):
     # 1,000 * 10 + 100 * 100 per million = 0.02 per ticket; measured is 1,000 * 1 + 100 * 2 per million = 0.0012
     assert "| Pricey | $0.0200 | $0.0188 | 4.7 | 1.6 |" in report
     assert "1,000 input and 100 output tokens per ticket" in report
-    assert "| llm | $0.0048 | 0% | 1.0 | 2 | 2 | 0 of 4 | 0 |" in report  # cost, stage 2, calls, median and p90 seconds, lost attempts
+    assert "| llm | $0.0048 | 0% | 1.0 | 2 | 2 | 0 of 4 | $0 | 0 |" in report  # cost, stage 2, calls, median and p90 seconds, lost attempts and their cost

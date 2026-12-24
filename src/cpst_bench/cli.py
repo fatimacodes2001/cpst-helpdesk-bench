@@ -5,7 +5,6 @@ cpst-bench judge   --config configs/nvidia.yaml --out runs/nvidia     runtime ve
 cpst-bench report  --config configs/nvidia.yaml --out runs/nvidia     rebuild the report, no model calls
 cpst-bench freeze  --out runs/nvidia                                  failed runs become regression cases
 cpst-bench tasks                                                      list the tickets
-cpst-bench models  --config configs/nvidia.yaml --provider nvidia     list a provider's model ids
 """
 
 from __future__ import annotations
@@ -23,8 +22,7 @@ from .tasks import TASKS
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="cpst-bench")
-    parser.add_argument("command", choices=["run", "report", "tasks", "models", "judge", "freeze"])
-    parser.add_argument("--provider", help="for `models`: which provider in the config to list")
+    parser.add_argument("command", choices=["run", "report", "tasks", "judge", "freeze"])
     parser.add_argument("--config", default="configs/nvidia.yaml")
     parser.add_argument("--out", default="runs/nvidia")
     parser.add_argument("--arms", help="comma separated subset of arms")
@@ -40,14 +38,6 @@ def main() -> None:
     if args.command == "tasks":
         for t in TASKS:
             print(f"{t.id} [{t.category}] {t.disposition:9} writes={len(t.expected)}  {t.note}")
-    elif args.command == "models":
-        import os
-
-        import openai
-
-        spec = cfg["providers"][args.provider]
-        client = openai.OpenAI(base_url=spec["base_url"], api_key=os.environ[spec["api_key_env"]])
-        print("\n".join(sorted(m.id for m in client.models.list())))
     elif args.command == "freeze":
         dest = Path("tests/fixtures/recorded_failures.jsonl")
         print(f"{freeze_failures(Path(args.out), dest)} distinct failures written to {dest}")
