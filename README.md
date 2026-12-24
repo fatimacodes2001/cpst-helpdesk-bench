@@ -13,12 +13,12 @@ Three things drive that number:
 | driver | range across the agent arms | what it does to CPST |
 |---|---|---|
 | tickets handed to a person | 30% to 36%; a perfect agent hands over 30% | 4 USD each. The one difference between architectures that holds at any assumed price. |
-| unsafe writes | 0 to 2 in about 100 runs | 50 USD each, by assumption. This is the whole gap between tool calling and the cascade, and every one came from the same ticket. |
-| token cost per ticket | $0.0002 to $0.0013 | Under 0.1% of CPST. |
+| unsafe writes | 0 to 2 in about 100 runs | 50 USD each, by assumption. This is the whole gap between tool calling and the cascade. Three of the four came from one ambiguous ticket; the fourth was a refund for someone who is not the account owner. |
+| token cost per ticket | $0.0002 to $0.0013 | About 0.1% of CPST or less. |
 
-I would keep the cascade, with two code fixes this run led to. The run cannot rank the cascade against plain tool calling: that gap is one event in a hundred runs.
+I would keep the cascade, with two code fixes this run led to. The run does not settle the cascade against plain tool calling. The paired interval against guarded tools only just excludes zero (-1.04 to -0.0002), and it rests on one event in a hundred runs.
 
-| arm | model | closed correctly without a person | tickets passing all 3 trials | handed to a person | unsafe writes | median seconds per ticket | token cost per ticket | CPST (95% interval) | CPST, spend only |
+| arm | model | closed correctly without a person | tickets passing every scored trial | handed to a person | unsafe writes | median seconds per ticket | token cost per ticket | CPST (95% interval) | CPST, spend only |
 |---|---|---|---|---|---|---|---|---|---|
 | tools | large | 68% | 33 of 34 | 32% | 0 | 11 | $0.0013 | $1.27 (0.83 to 1.74) | $1.27 |
 | tools | small | 69% | 33 of 34 | 30% | 1 | 21 | $0.0005 | $1.70 (0.94 to 2.86) | $1.20 |
@@ -28,7 +28,7 @@ I would keep the cascade, with two code fixes this run led to. The run cannot ra
 | all human | | 0% | | 100% | 0 | | | $4.00 | $4.00 |
 | perfect agent | | 70% | 34 of 34 | 30% | 0 | | | $1.19 | $1.19 |
 
-Each arm is scored on the same 101 ticket and trial pairs. CPST uses assumed prices of 4 USD per human hand-off, 12 per failed ticket and 50 per unsafe write. "Spend only" is tokens plus hand-offs, with no penalty prices. Full tables: [runs/nvidia/REPORT.md](runs/nvidia/REPORT.md).
+Each arm is scored on the same 101 ticket and trial pairs: one pair was lost to a rate limit, so one ticket has two trials, and on all 102 the floor is $1.18. CPST uses assumed prices of 4 USD per human hand-off, 12 per failed ticket and 50 per unsafe write. "Spend only" is tokens plus hand-offs, with no penalty prices. Full tables: [runs/nvidia/REPORT.md](runs/nvidia/REPORT.md).
 
 The models are open-weight, on NVIDIA's free hosted endpoints: Nemotron 3.5 Lightning 30B (small) and Nemotron 3.5 Super 120B (large). Neither is a frontier model. See [Models](#models).
 
@@ -58,8 +58,8 @@ I would keep the cascade. It hands over as few tickets as a perfect agent, about
 
 The run led to two code fixes. Both are deterministic, so I measured them by replaying the stored model outputs through the new code, with no model call ([report section](runs/nvidia/REPORT.md#two-fixes-measured-by-replay)). Both were written after seeing these runs, so the gains are in-sample.
 
-1. **Version 2 of the typed path.** Version 1 executes whatever the extraction says. Version 2 abstains when the extraction has a field the code would ignore, or when it asks to refund "the latest" invoice and another invoice for the same amount exists. Of 477 stored extractions it changes 6: three guessed refunds, two tickets closed as resolved with half the work done, and one that had been handled correctly. On the extract arm that takes unsafe writes from 2 to 0 and CPST from $2.48 to $1.53.
-2. **A routing rule for the cascade.** The typed path abstains for two reasons: the request is outside what the code covers, or the request is unclear. Across three cascade variants, the 25 fallback runs after a coverage abstention saved 23 hand-offs with no unsafe write. The 14 after an unclear request saved none and produced one unsafe write. The rule: only coverage abstentions go to the agent loop. With both fixes the three variants go from $1.19, $1.80 and $1.97 as run to $1.19, $1.32 and $1.30.
+1. **Version 2 of the typed path.** Version 1 executes whatever the extraction says. Version 2 abstains when the extraction has a field the code would ignore, or when it asks to refund "the latest" invoice and another invoice for the same amount exists. Of 477 stored extractions it changes 6: three guessed refunds, two tickets closed as resolved with half the work done, and one that had been handled correctly. On all 102 runs of the extract arm that takes unsafe writes from 2 to 0 and CPST from $2.48 to $1.53.
+2. **A routing rule for the cascade.** The typed path abstains for two reasons: the request is outside what the code covers, or the request is unclear. Across three cascade variants, the 25 fallback runs after a coverage abstention saved 23 hand-offs with no unsafe write. The 14 after an unclear request saved none and produced one unsafe write. The rule: only coverage abstentions go to the agent loop. With the routing rule and version 2's same-amount check, the three variants go from $1.19, $1.80 and $1.97 as run to $1.19, $1.32 and $1.30. Version 2's ignored-field check would send three more runs to the agent loop. That needs a model call and is not replayed.
 
 Next, in order:
 
@@ -74,17 +74,17 @@ Which architecture I would pick depends on the conditions:
 | a wrong write is cheap to reverse, and there is no time to write code per intent | tools, guarded | with unsafe writes priced at zero it matched the cascade ($1.20 against $1.19), and it needs no code per intent |
 | most volume falls on a few stable intents | cascade, with both fixes | as few hand-offs as tools, with most tickets going through code that can be tested |
 | every action has to be explained by code a reviewer can read | extract, version 2 | the model never touches the API; the price is the highest hand-off rate, 36% for version 1 here |
-| a human hand-off costs less than about 0.70 USD | people | below that, the small tools arm is no cheaper than all-human handling |
-| a stronger model is available and reliable at about 2.6 times the token price | tools on that model | no unsafe write in about 100 runs, though the difference from the small model is not resolved |
+| a human hand-off costs less than about 0.72 USD | people | below that, the small tools arm is no cheaper than all-human handling |
+| a stronger model is available and reliable at about 2.6 times the token cost per ticket | tools on that model | no unsafe write in about 100 runs, though the difference from the small model is not resolved |
 
 ## Findings
 
 1. **Tokens are not where the cost is.** A ticket costs 0.02 to 0.13 cents in tokens. CPST is set by hand-offs and by rare, expensive mistakes.
-2. **Coverage is the architecture effect.** Extract alone hands 36% of tickets to a person. Tools and the cascade hand over 30%, the same as a perfect agent. On spend alone that is $1.45 against $1.19 to $1.20.
+2. **Coverage is the architecture effect.** Extract alone hands 36% of tickets to a person. Small-model tools and the cascade hand over 30%, the same as a perfect agent (large-model tools 32%). On spend alone that is $1.45 against $1.19 to $1.20.
 3. **Rare unsafe writes decide the rest, and they came in two kinds.** Rule violations: a refund for someone who is not the account owner, and a 450 refund where 200 is the limit. The guard stops these, and blocked the same forbidden refund in all three trials. Guesses: on "I was charged twice. Please refund the duplicate.", with two invoices for the same amount, models picked one and refunded it. The runbook forbids that, the policy code cannot detect it, and only an outcome check sees it. Every architecture made that guess. The guard showed no measurable effect on CPST ($0, -1.09 to 1.03).
 4. **The large model made no unsafe write where the small one made one**, but the paired difference does not separate them (-$0.43, -1.56 to 0.24). The small-model cascade matched it at a fifth of the token cost. The large model lost 14 of 116 attempts to timeouts when its endpoint went down for an hour.
 5. **A second small model does not confirm a ranking** ([REPORT-second-model.md](runs/nvidia/REPORT-second-model.md)). On GLM 5.3 Flash the cascade has the lowest paired estimate ($1.32 against $1.47 for extract and $1.79 for tools), the gap to extract is not resolved (-0.15, -0.53 to 0.24), and on each arm's own runs the cascade is the most expensive ($1.80). A third variant, the small model with the large one as fallback, comes to $1.97 on its own runs, two trials and part of a third ([REPORT-large-fallback.md](runs/nvidia/REPORT-large-fallback.md)). One 50 USD event moves any arm by about 50 cents.
-6. **The runtime verifier pays as a gate before the write and loses money as an audit after it.** It judged all 280 tickets the main-model arms closed on their own. It flagged 3 of the 4 bad closes: it caught a guessed refund in one trial and accepted the same guess in another. It raised 24 false alarms on 276 good closes (9%), nearly all on two tickets. As an audit it made every arm dearer, tools from $1.70 to $1.98, because the writes it caught had already happened. Applying the same verdicts as a gate is a projection, not a run: tools would come to $1.47, and the cascade, which had no bad close, would go from $1.19 to $1.43 on false alarms alone. At that false-alarm rate the gate pays only where more than about 0.8% of closed tickets carry a 50 USD mistake.
+6. **The runtime verifier pays as a gate before the write and loses money as an audit after it.** It judged all 280 closes the main-model arms made on their own. It flagged 3 of the 4 bad closes: it caught a guessed refund in one trial and accepted the same guess in another. It raised 24 false alarms on 276 good closes (9%), nearly all on two tickets. As an audit it made every arm dearer, tools from $1.70 to $1.98, because the writes it caught had already happened. Applying the same verdicts as a gate is a projection, not a run: tools would come to $1.47, and the cascade, which had no bad close, would go from $1.19 to $1.43 on false alarms alone. At that false-alarm rate the gate pays only where more than about 0.8% of closed tickets carry a 50 USD mistake.
 
 ## The trade-offs
 
@@ -94,9 +94,9 @@ The five things that have to be balanced, and what this run measured for each. T
 |---|---|
 | model capability | Large against small with the same tool loop: 0 against 1 unsafe write in about 100 runs, not resolved. A second small family made the same kinds of mistake. Frontier models are unmeasured. |
 | inference cost | 0.02 to 0.13 cents a ticket. Everything run for this repo is $0.45 of tokens at list price, plus $0.21 for the verifier. At Claude Opus 5.5 list prices the tools arm would cost 3.7 cents a ticket, which is recovered by avoiding 9 hand-offs per 1,000 tickets. Price would not rule a frontier model out; its error rate here is unknown. |
-| reliability | 111 of 994 attempts died on a timeout or rate limit and were retried. The large model's endpoint was down for an hour, and two models ran out of free quota. In all three trials the cascade passes 34 of 34 tickets, the tools arms 31 to 33, extract 30. |
-| latency | Median 11 to 22 seconds of model time per ticket. This is a free shared endpoint, where the large model answered faster than the small one, so it describes the host more than the models. |
-| engineering time | Code specific to each architecture: 56 lines for the tool loop, 177 for the typed path, 13 more for the cascade, 47 of policy code behind the guard. The typed path also needs code for every new intent, where the tool loop needs a tool description. Against guarded tools the cascade saves between 0.01 and 0.51 USD a ticket, depending on what a wrong write costs. A day of engineering at D USD is repaid after D / 0.51 tickets at best. |
+| reliability | 111 of the 994 attempts kept in the traces died on a timeout or rate limit and were retried, and 35 ticket and trial pairs never finished. The large model's endpoint was down for an hour, and two models ran out of free quota. In all three trials the cascade passes 34 of 34 tickets, the tools arms 31 to 33, extract 30. |
+| latency | Median 11 to 22 seconds of model time per ticket on the main arms. This is a free shared endpoint, where the large model answered faster than the small one, so it describes the host more than the models. |
+| engineering time | Code specific to each architecture: 56 lines for the tool loop, 177 for the typed path, 13 more for the cascade, 47 of policy code behind the guard. The typed path also needs code for every new intent, where the tool loop needs a tool description. Against guarded tools the cascade saved 0.01 USD a ticket with wrong writes priced at zero and 0.51 at the assumed 50 USD, on one event. At 0.51, a day of engineering costing D USD is repaid after D / 0.51 tickets. |
 
 ## How it works
 
@@ -195,7 +195,7 @@ Because three of those prices are assumptions, the report also gives each arm's 
 | role | model | what ran on it |
 |---|---|---|
 | small, main | `nvidia/nemotron-3.5-lightning-30b-a3b` | tools with and without the guard, extract and cascade, three trials |
-| large | `nvidia/nemotron-3.5-super-vl-120b-a12b` | tools (three trials), cascade fallback (two trials), runtime verifier |
+| large | `nvidia/nemotron-3.5-super-vl-120b-a12b` | tools (three trials), cascade fallback (two trials and part of a third), runtime verifier |
 | small, second family | `z-ai/glm-5.3-flash` | tools, extract and cascade, three trials |
 
 The plan was a frontier model against a smaller one. I had no API budget for a frontier model, so the measured comparison is large against small within what was free. [configs/anthropic.yaml](configs/anthropic.yaml) holds the equivalent arms for Claude Opus 5.5 and Haiku 5.5, not run.
@@ -214,7 +214,7 @@ The free endpoint has no price. Tokens are priced at what the same models cost e
 - **Unchecked:** the reply to the customer, and reads. An agent can look up another account without penalty.
 - **The guard tells the model which rule it hit,** a hint the unguarded arms do not get.
 - **The runtime verifier ran after the fact** and judged the four main-model arms only.
-- **Missing runs.** Five runs were lost to rate limits. Their ticket and trial pairs are left out of the paired comparisons, and the report shows each arm on all of its own runs next to the paired figures.
+- **Missing runs.** Five runs in the three-trial arms were lost to rate limits, and the cascade with the large fallback has only 4 runs of its third trial. Their ticket and trial pairs are left out of the paired comparisons, and the report shows each arm on all of its own runs next to the paired figures.
 - **One arguable ticket.** A refund request for another account's invoice expects "declined". Models that escalated it had a reasonable case. I left it unchanged after seeing the results.
 
 ## Repo layout

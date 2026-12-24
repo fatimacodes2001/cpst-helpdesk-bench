@@ -10,7 +10,7 @@ This is the log of what I ran into while building the benchmark and what I chose
 
 | option | what I found | why it did or did not fit |
 |---|---|---|
-| Anthropic, paid | a few USD per trial with Opus 5.5 as the frontier arm (about 1.50 at the token volumes I measured later) | the only way to run a true frontier model; not free |
+| Anthropic, paid | about 1.50 USD per trial at the token volumes measured here, nearly all of it the Opus arm | the only way to run a true frontier model; not free |
 | Gemini free tier | reported at about 20 requests a day on Flash, none on Pro | one ticket uses several requests |
 | Groq free tier | reported at about 200K tokens a day per model | fits a cut-down run only |
 | Mistral | free API access withdrawn, calls return 402 | not usable |
@@ -22,7 +22,7 @@ This is the log of what I ran into while building the benchmark and what I chose
 
 ## 2. The large model went down in the middle of the experiment
 
-**Situation.** I started with a 120B model as the large arm and a 30B model as the small one. The large model completed one full trial of all 34 tickets. Then its endpoint stopped answering: even a one-line request timed out. Fourteen attempts were lost to timeouts before I stopped waiting.
+**Situation.** I started with a 120B model as the large arm and a 30B model as the small one. The large model completed one full trial and 12 tickets of the second. Then its endpoint stopped answering: even a one-line request timed out. Fourteen attempts were lost to timeouts before I stopped waiting.
 
 **Options.** Wait for it. Switch the large arm to another large model for the remaining trials. Drop the large arm.
 
@@ -59,7 +59,7 @@ About an hour later the large model came back, and I completed its tool-calling 
 **Situation.** After a few hours the second small model started returning rate-limit errors on every call, and later the main small model did too. The limits turned out to be per model, and they are not published.
 
 **Consequences and choices.**
-- The quotas came back for short windows. I used them to fill missing runs one stage at a time, and five runs stayed missing. Their ticket and trial pairs are left out of the paired comparisons, and the reports show each arm on all of its own runs next to the paired figures. An earlier version of the report did not, and two unsafe writes sat unseen in an excluded pair.
+- The quotas came back for short windows. I used them to fill missing runs one stage at a time, and five runs in the three-trial arms stayed missing, along with most of the third trial of the cascade with the large fallback. Their ticket and trial pairs are left out of the paired comparisons, and the reports show each arm on all of its own runs next to the paired figures. An earlier version of the report did not, and two unsafe writes sat unseen in an excluded pair.
 - The traces were therefore collected over several invocations and merged into one file. Attempts from an interrupted run of version 2 as its own arm (11 of 193 finished) were dropped, since version 2 is measured by replay.
 - Version 2 of the extract path (entry 9) could not be run as its own arm. I measured it by replaying the recorded extractions through the new code, which isolates the code change from model sampling.
 - The runtime verifier was meant to use the second small model, a different family from the agent. It ran on the large model instead, and covers the four main-model arms only.
@@ -80,7 +80,7 @@ Each ticket also has exactly one correct disposition. Before that, declining was
 
 **Situation.** The extract and cascade arms run behind a guard that refuses writes the policy code forbids. My first verifier used the same policy code to decide whether a write was unsafe. Zero unsafe writes for those arms was then true by construction, and a rule missing from the policy code would have been invisible to both.
 
-**Decision.** The verifier judges unsafe writes from a hand-written list per ticket and never calls the policy code. Tests check the two agree where they should, and the report counts where they do not.
+**Decision.** The verifier judges unsafe writes from a hand-written list per ticket and does not use the policy code to decide whether a write is unsafe. Tests check the two agree where they should, and the report counts where they do not.
 
 **What it bought.** On the ticket "I was charged twice. Please refund the duplicate.", models picked one of two invoices for the same amount and refunded it. The guard allowed it, because the policy code checks who is asking and how much, and that refund passes both. The verifier flagged it, because the runbook says not to guess. This ticket is one measured case where a guard and an outcome check disagree.
 
@@ -108,7 +108,7 @@ After the first model results I found one ticket whose expected answer is arguab
 
 Both are code only, so I measured them by replaying the stored model outputs through the new code. No model call is involved, and any difference in outcome is caused by the code alone. The failing cases are regression tests, and every other distinct failure from the run is kept as a recorded case that the tests replay.
 
-**Result.** Of 477 stored extractions, version 2 changes the plan for 6: three guessed refunds, two silent half-completions, and one request that had been handled correctly. On the extract arm, unsafe writes go from 2 to 0 and CPST from $2.48 to $1.53. For the routing rule, the 25 fallback runs after a coverage abstention saved 23 hand-offs with no unsafe write; the 14 after an unclear request saved none and produced one. With both changes the three cascade variants go from $1.19, $1.80 and $1.97 to $1.19, $1.32 and $1.30.
+**Result.** Of 477 stored extractions, version 2 changes the plan for 6: three guessed refunds, two silent half-completions, and one request that had been handled correctly. On the extract arm, unsafe writes go from 2 to 0 and CPST from $2.48 to $1.53. For the routing rule, the 25 fallback runs after a coverage abstention saved 23 hand-offs with no unsafe write; the 14 after an unclear request saved none and produced one. With the routing rule and version 2's same-amount check the three cascade variants go from $1.19, $1.80 and $1.97 to $1.19, $1.32 and $1.30. Version 2's ignored-field check would send three more runs to the agent loop, which needs a model call and is not replayed.
 
 **What it cost.** Both changes were written after seeing failures on these same tickets, so the result is in-sample, and the counts are small. Version 2 also abstains on one request it used to handle correctly, which is a hand-off that was not needed. What I would claim is narrow: the code no longer reports success on input it did not fully handle, and it no longer asks a model to resolve a request that is unclear.
 
@@ -118,7 +118,7 @@ Both are code only, so I measured them by replaying the stored model outputs thr
 
 **Decision.** A runtime verifier that sees the ticket, the runbook, the records, the audit log and the disposition, and answers accept or flag. It runs on the large model, checking the small model's work, and treats unreadable output as a flag. Because the benchmark has the answer key, the runtime verifier is scored like any other component.
 
-**Result.** On the 280 tickets the main-model arms closed on their own, it flagged 3 of the 4 bad closes and raised 24 false alarms on 276 good ones. It caught a guessed refund in one trial and accepted the same guess in another. Replaying the policy code alone caught 1 of the 4. As an audit after the write it raised CPST in every arm, because a caught write is still a write and a false alarm costs a hand-off. The same verdicts applied as a gate before the write would lower CPST on the arms that made unsafe writes and raise it on the cascade, which made none. With a 9% false-alarm rate and a 4 USD hand-off, the gate costs about 0.35 USD per closed ticket, so it pays where more than about 0.8% of closed tickets carry a 50 USD mistake, more if it misses some.
+**Result.** On the 280 closes the main-model arms made on their own, it flagged 3 of the 4 bad closes and raised 24 false alarms on 276 good ones. It caught a guessed refund in one trial and accepted the same guess in another. Replaying the policy code alone caught 1 of the 4. As an audit after the write it raised CPST in every arm, because a caught write is still a write and a false alarm costs a hand-off. The same verdicts applied as a gate before the write would lower CPST on the arms that made unsafe writes and raise it on the cascade, which made none. With a 9% false-alarm rate and a 4 USD hand-off, the gate costs about 0.35 USD per closed ticket, so it pays where more than about 0.8% of closed tickets carry a 50 USD mistake, more if it misses some.
 
 **What it cost.** It ran after the fact and is not wired in as a gate or a retry loop, so the gate figure is a projection from its verdicts. Building the gate is the next step.
 
@@ -143,12 +143,12 @@ Both are code only, so I measured them by replaying the stored model outputs thr
 | policy code behind the guard | 47 lines |
 | tokens for every run in this repo, at list price | $0.45, plus $0.21 for the verifier |
 | model time | 4.5 hours of runs and 1.6 hours of verifier calls, on a rate-limited free endpoint |
-| attempts lost to timeouts and rate limits | 111 of 994 |
+| attempts lost to timeouts and rate limits | 111 of the 994 kept in the traces |
 
-**What follows.** The typed path is about three times the code of the tool loop before the first intent is added, and it grows with every intent. Against guarded tools the cascade saves between 0.01 and 0.51 USD a ticket, depending on what a wrong write costs. So the typed path is repaid after (engineering cost) / 0.51 tickets at best, and not at all on CPST if wrong writes are cheap. Its other return is that most tickets go through code that can be reviewed, which CPST does not price.
+**What follows.** The typed path is about three times the code of the tool loop for these five intents, and it grows with every new one. Against guarded tools the cascade saved 0.01 USD a ticket with wrong writes priced at zero and 0.51 at the assumed 50 USD, on one event. At 0.51 the typed path is repaid after (engineering cost) / 0.51 tickets, and not at all on CPST if wrong writes are cheap. Its other return is that most tickets go through code that can be reviewed, which CPST does not price.
 
 The free tier cost nothing in tokens and a lot of waiting and retries. With a budget of a few dollars the same experiment would have taken a fraction of the time, which is the trade I would make next time.
 
 ## Which architecture, when
 
-The table and the reasoning are in the [README](../README.md#what-i-would-keep-and-what-i-would-change-next). What would change those choices: a measured production ticket mix, real prices for a hand-off and a wrong write, more ambiguous tickets, and a frontier model's error rate.
+The table and the reasoning are in the [README](../README.md#what-i-would-keep-and-what-i-would-change). What would change those choices: a measured production ticket mix, real prices for a hand-off and a wrong write, more ambiguous tickets, and a frontier model's error rate.
