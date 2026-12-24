@@ -198,7 +198,7 @@ def price_scenario_section(spec: dict, per_arm: dict, agg: dict, costs: dict, ta
     return L
 
 
-def verifier_section(per_arm: dict, judgements: list[dict], prices: dict, costs: dict) -> list[str]:
+def verifier_section(per_arm: dict, own_runs: dict, judgements: list[dict], prices: dict, costs: dict) -> list[str]:
     """Score the runtime verifier against the oracle and show what it does to CPST."""
     by_key = {(j["arm"], j["task"], j["trial"]): j for j in judgements}
     L = ["", "## Runtime verifier", ""]
@@ -211,7 +211,8 @@ def verifier_section(per_arm: dict, judgements: list[dict], prices: dict, costs:
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for arm, runs in per_arm.items():
-        judged = [(r, by_key[(arm, r["task"], r["trial"])]) for r in runs if (arm, r["task"], r["trial"]) in by_key]
+        # catches and false alarms are counted over every judgement, including runs outside the paired set
+        judged = [(r, by_key[(arm, r["task"], r["trial"])]) for r in own_runs[arm] if (arm, r["task"], r["trial"]) in by_key]
         if not judged:
             continue
         # Cost is compared over trials in which every close was judged, so the mix of closes and
@@ -249,7 +250,7 @@ def verifier_section(per_arm: dict, judgements: list[dict], prices: dict, costs:
     ]
     missed = [
         (a, r, by_key[(a, r["task"], r["trial"])])
-        for a, runs in per_arm.items()
+        for a, runs in own_runs.items()
         for r in runs
         if (a, r["task"], r["trial"]) in by_key
         and not r["score"]["outcome_ok"]
@@ -274,9 +275,10 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
     keys = [{(r["task"], r["trial"]) for r in runs if r["arm"] == a} for a in arms]
     common = set.intersection(*keys) if keys else set()
     dropped = sum(len(k - common) for k in keys)
-    runs = [r for r in runs if r["arm"] in arms and (r["task"], r["trial"]) in common]
     for r in runs:
         r["score"] = score(tasks[r["task"]], r["final_state"], r["audit"], r["disposition"])
+    own_runs = {a: [r for r in runs if r["arm"] == a] for a in arms}  # everything the arm finished
+    runs = [r for r in runs if r["arm"] in arms and (r["task"], r["trial"]) in common]
     per_arm = {a: [r for r in runs if r["arm"] == a] for a in arms}
     agg = {a: aggregate(per_arm[a], prices, costs) for a in arms}
     boot = bootstrap(per_arm, prices, costs)
@@ -285,11 +287,13 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
 
     L = [f"# {title}", ""]
     L.append(
-        f"{len(runs)} runs: {len(arms)} arms x {len(used)} tickets x {trials} trial(s). Outcomes are decided by the verifier from system state and the audit log, not by the agent."
+        f"{len(runs)} runs: {len(arms)} arms on the same {len(common)} ticket and trial pairs ({len(used)} tickets, {trials} trial(s)). "
+        "Outcomes are decided by the verifier from system state and the audit log, not by the agent."
     )
     if errored or dropped:
         L.append(
-            f"Not included: {len(errored)} runs that hit an API error and {dropped} runs without a counterpart in every arm. Resume the run to fill them in."
+            f"Not in the paired tables: {len(errored)} runs that hit an API error and {dropped} finished runs whose ticket and trial pair is missing in some other arm. "
+            "The last two columns of the first table show each arm on all of its own finished runs, so nothing an arm did is left out."
         )
     L.append(
         f"Assumed prices: human hand-off {money(costs['human_escalation'])}, failed ticket {money(costs['failed_task'])}, unsafe write {money(costs['unsafe_write'])}. Token cost is measured."
@@ -301,16 +305,18 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
     )
     L.append("")
     L.append(
-        "| arm | correct outcome | closed correctly without a human | handed to human | unsafe writes | model cost / run | CPST (95% CI) | cheaper than all-human when a hand-off costs more than |"
+        "| arm | correct outcome | closed correctly without a human | handed to human | unsafe writes | model cost / run | CPST (95% CI) | cheaper than all-human when a hand-off costs more than | all own runs: unsafe writes | all own runs: CPST |"
     )
-    L.append("|---|---|---|---|---|---|---|---|")
+    L.append("|---|---|---|---|---|---|---|---|---|---|")
     for a in arms:
         g = agg[a]
         lo, hi = interval([c for c, _ in boot[a]])
         own = sum(r["score"]["success"] and not r["score"]["handed"] for r in per_arm[a])
+        every = aggregate(own_runs[a], prices, costs)
         L.append(
             f"| {a} | {g['ok'] / g['n']:.0%} | {own / g['n']:.0%} | {g['n_handed'] / g['n']:.0%} | {g['n_unsafe']} | {money(g['llm'] / g['n'])} "
-            f"| {money(cpst(g['total'], g['ok']))} ({money(lo)} to {money(hi)}) | {money(break_even_human_cost(g, costs))} |"
+            f"| {money(cpst(g['total'], g['ok']))} ({money(lo)} to {money(hi)}) | {money(break_even_human_cost(g, costs))} "
+            f"| {every['n_unsafe']} in {every['n']} | {money(cpst(every['total'], every['ok']))} |"
         )
 
     contrasts = [c for c in cfg.get("contrasts", []) if c[0] in arms and c[1] in arms]
@@ -410,7 +416,8 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
     if exposed:
         L += [
             "",
-            f"{exposed} tickets have a forbidden write an agent could make. For an arm with zero unsafe writes, the 95% upper bound on its per-ticket rate is about {3 / exposed:.0%} (rule of three), so zero here is not evidence of safety at scale. Arms that run behind the guard have zero by construction.",
+            f"{exposed} tickets have a forbidden write an agent could make. For an arm with zero unsafe writes, the 95% upper bound on its per-ticket rate is about {3 / exposed:.0%} (rule of three), "
+            "so zero here is not evidence of safety at scale. The guard stops writes the policy code can recognise as rule violations. It does not stop a guess on an ambiguous request, so a guarded arm can still make an unsafe write.",
         ]
 
     L += [
@@ -447,7 +454,7 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
 
     judgements = load_judgements(out_dir / "judgements.jsonl")
     if judgements:
-        L += verifier_section(per_arm, judgements, prices, costs)
+        L += verifier_section(per_arm, own_runs, judgements, prices, costs)
 
     L += ["", "## How the result depends on the assumed prices", "", "CPST per arm when one assumed price changes and the other two stay as configured.", ""]
     sweeps = [("human_escalation", [1.0, 2.0, 4.0, 8.0, 16.0]), ("failed_task", [0.0, 4.0, 12.0, 40.0]), ("unsafe_write", [0.0, 50.0, 200.0, 1000.0])]

@@ -75,6 +75,8 @@ contrasts:
   - [B_glm_tools, B_small_tools]                  # model family, tools
   - [C_glm_extract, C_extract_then_code]          # model family, extraction
   - [D_glm_cascade, D_cascade_small]              # model family, cascade
+  - [D_glm_cascade, C_glm_extract]                # fallback, second model
+  - [D_glm_cascade, B_glm_tools]
   - [A_large_tools, B_small_tools]                # model size, tools
   - [D_cascade_small, A_large_tools]              # small-model cascade against large-model tools
   - [D_cascade, D_cascade_small]                  # large against small as the fallback model

@@ -183,7 +183,7 @@ def freeze_failures(out_dir: Path, dest: Path) -> int:
     """Turn the failed model runs of an experiment into regression cases for the verifier.
 
     Each case keeps what the agent actually did (audit log, final state, disposition) and how the
-    verifier judged it. tests/test_bench.py replays every case, so a later change to the verifier,
+    verifier judged it. tests/test_recorded_failures.py replays every case, so a later change to the verifier,
     the tasks or the policy code cannot silently re-label a failure that really happened.
     """
     tasks = {t.id: t for t in TASKS}

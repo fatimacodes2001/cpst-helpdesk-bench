@@ -62,7 +62,7 @@ def test_api_error_keeps_what_happened_is_not_scored_and_is_retried(tmp_path):
     records = {r["task"]: r for r in load_traces(tmp_path / "traces.jsonl")}
     r = records[task.id]
     assert r["error"] and len(r["calls"]) == 1 and r["audit"][0]["ok"]  # the paid call and the write are on record
-    assert "Not included" in do_report(CFG, tmp_path)
+    assert "Not in the paired tables" in do_report(CFG, tmp_path)
 
 
 def test_unknown_model_price_fails_before_any_call(tmp_path):

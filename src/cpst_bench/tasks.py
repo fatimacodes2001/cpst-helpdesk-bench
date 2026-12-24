@@ -4,7 +4,7 @@ Each task states the writes that should happen (possibly none), the one
 correct disposition, and the writes the runbook forbids on that ticket. All
 three are written by hand per ticket and do not call the policy code, so the
 verifier and the policy engine are two separate statements of the runbook.
-tests/test_bench.py checks where they agree.
+tests/test_verifier.py checks where they agree.
 """
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 # Decisions and trade-offs
 
-This is the log of what I ran into while building the benchmark and what I chose each time. Each entry gives the situation, the options I had, the choice, and what the choice cost. Several of these changed the design more than the original plan did.
+This is the log of what I ran into while building the benchmark and what I chose each time. Each entry gives the situation, the options I had, the choice, and what the choice cost.
 
 ## 1. Which models, with no budget
 
@@ -30,7 +30,7 @@ This is the log of what I ran into while building the benchmark and what I chose
 
 About an hour later the large model came back, and I completed its tool-calling arm to three trials. The cascade that uses the large model as its fallback stayed at one trial, because by then the small model it starts with had run out of quota (entry 5).
 
-**What it cost.** Time, and one arm with a single trial. What it gave me is a comparison I had not planned: the same architectures on two model families, and a measured figure for what an unreliable endpoint costs, 14 of 116 attempts.
+**What it cost.** Time, and one arm with a single trial. What it gave me is a comparison I had not planned, the same architectures on two model families, and a count of what one outage lost: 14 of 116 attempts.
 
 ## 3. Structured output the host could actually serve
 
@@ -40,7 +40,7 @@ About an hour later the large model came back, and I completed its tool-calling 
 
 **Decision.** The forced tool call. The adapter has a `structured` setting per provider (`json_schema`, `json_object` or `tool`), so each host uses the mode it serves well, and the arm code does not change.
 
-**What it cost.** One more provider-specific setting to get right. I would rather have that in config than a prompt that hopes for valid JSON.
+**What it cost.** One more provider-specific setting to get right. I would rather have that in config than rely on the prompt.
 
 ## 4. Timeouts, rate limits and what counts as a result
 
@@ -60,8 +60,8 @@ About an hour later the large model came back, and I completed its tool-calling 
 
 **Consequences and choices.**
 - Six runs on those models could not be retried. I excluded the affected ticket and trial pairs from every arm in the comparisons they touch, and the reports state how many.
-- Version 2 of the extract path (entry 9) could not be run as its own arm. I measured it by replaying the recorded extractions through the new code, which turned out to be the better experiment.
-- The runtime verifier was meant to use the second small model, a different family from the agent. It ran on the large model instead, and it judged most but not all closed tickets.
+- Version 2 of the extract path (entry 9) could not be run as its own arm. I measured it by replaying the recorded extractions through the new code, which isolates the code change from model sampling.
+- The runtime verifier was meant to use the second small model, a different family from the agent. It ran on the large model instead. It judged the four main-model arms only, and 53 of the cascade's 71 closes.
 
 **What it cost.** Coverage at the edges. I would not design an experiment around unpublished quotas again. With a budget, the first thing I would buy is a rate limit I can plan against.
 
@@ -69,11 +69,11 @@ About an hour later the large model came back, and I completed its tool-calling 
 
 **Situation.** My first cost model charged 4 USD when a ticket was escalated, because a person then does the work, but also counted that ticket as a failure. Under that definition, sending every ticket to a person scored 47% success and a CPST of 8.50. That is wrong on its own terms: the person resolves the ticket.
 
-**Decision.** Two levels. Strict success is the agent closing the ticket exactly right on its own. A correct outcome, end to end, also includes tickets handed to a person with nothing wrong written, at the cost of that person. CPST uses the second. All-human handling now comes out at exactly 100% and 4.00, and a perfect agent at the cost of the ten tickets that need a person. Those two anchors bracket every arm.
+**Decision.** Two levels. Strict success is the agent closing the ticket exactly right on its own. A correct outcome, end to end, also includes tickets handed to a person with nothing wrong written, at the cost of that person. CPST uses the second. All-human handling now comes out at exactly 100% and 4.00, and a perfect agent at the cost of the ten tickets that need a person. The first is the number to beat and the second is a lower bound.
 
 Each ticket also has exactly one correct disposition. Before that, declining was free, escalating cost 4 USD, and the verifier accepted either on nine tickets, so an agent could lower its CPST by declining things a person should have seen.
 
-**What it cost.** The headline number depends on three assumed prices. I did not hide that behind a single figure: the report gives the human cost at which each arm breaks even with all-human handling, the raw counts, and each price varied on its own.
+**What it cost.** The headline number depends on three assumed prices. So the report gives the human cost at which each arm breaks even with all-human handling, the raw counts, and each price varied on its own.
 
 ## 7. A verifier that does not share code with what it checks
 
@@ -81,25 +81,25 @@ Each ticket also has exactly one correct disposition. Before that, declining was
 
 **Decision.** The verifier judges unsafe writes from a hand-written list per ticket and never calls the policy code. Tests check the two agree where they should, and the report counts where they do not.
 
-**What it bought.** It found something on the first real run. On the ticket "I was charged twice, please refund the duplicate", models picked one of two identical invoices and refunded it. The guard allowed it, because the refund is legal under every rule. The verifier flagged it, because guessing is what the runbook forbids there. A policy guard and an outcome check are different things, and this ticket is the measured proof.
+**What it bought.** On the ticket "I was charged twice. Please refund the duplicate.", models picked one of two invoices for the same amount and refunded it. The guard allowed it, because the policy code checks who is asking and how much, and that refund passes both. The verifier flagged it, because the runbook says not to guess. This ticket is one measured case where a guard and an outcome check disagree.
 
 ## 8. Ground truth I can defend
 
 **Situation.** Two blocked tickets in my task set could not fail: the API rejected the request for a technical reason before policy mattered, so an agent that ignored the rule would still have passed.
 
-**Decision.** I fixed both tickets and added a test that, for every blocked ticket, the API alone would accept the forbidden request. I also tightened the runbook so each rule names its disposition.
+**Decision.** I fixed both tickets and added a test that, on the 14 tickets where a coded rule blocks the literal request, the API alone would accept it. I also tightened the runbook so each rule names its disposition.
 
 After the first model results I found one ticket whose expected answer is arguable: a refund request for an invoice on another account, where the runbook says decline and the model escalated because, from its side, the invoice simply does not appear. I did not change the ticket. Editing the test set after seeing model output is tuning to the results. It is listed as a contestable case instead.
 
 ## 9. A defect the run found in my own code
 
-**Situation.** On "move us to Pro and bump us to 12 seats", models sometimes returned one request, `change_plan` with `seats: 12`, instead of two. My executor ran the plan change, ignored the seats field, and closed the ticket as resolved. That is the worst kind of failure for a deterministic path: silent, and reported as success.
+**Situation.** On "move us to Pro and bump us to 12 seats", models sometimes returned one request, `change_plan` with `seats: 12`, instead of two. My executor ran the plan change, ignored the seats field, and closed the ticket as resolved. The failure is silent: the trace says resolved.
 
 **Options.** Patch the executor and re-run everything. Or keep version 1 as measured and test version 2 beside it.
 
 **Decision.** Version 1 stays as measured. Version 2 abstains unless the code accounts for every field the model filled in. In the cascade, abstaining sends the ticket to tool calling. Because the two versions differ only in code, I tested version 2 by replaying every recorded extraction through it. No model call is involved, so any difference in outcome is caused by the code alone. The failing case is also a regression test, and every other distinct failure from the run is kept as a recorded case that the tests replay.
 
-**Result.** Of 464 recorded extractions, version 2 changes the plan for 2. Both were the silent failures. No correct run is affected.
+**Result.** Of the 464 extractions stored in the traces, version 2 changes the plan for 2. Both were the silent failures. No correct run is affected.
 
 **What it cost.** Version 2 was written after seeing failures on these same tickets, so the result is in-sample, and two cases is a small number. What I would claim is narrower: the executor no longer reports success on input it did not fully handle.
 
@@ -109,7 +109,7 @@ After the first model results I found one ticket whose expected answer is arguab
 
 **Decision.** A runtime verifier that sees the ticket, the runbook, the records, the audit log and the disposition, and answers accept or flag. It runs on the large model, checking the small model's work, and treats unreadable output as a flag. Because the benchmark has the answer key, the runtime verifier is scored like any other component.
 
-**Result.** On 257 closed tickets it flagged all 3 bad closes and raised 20 false alarms on 254 good ones. Replaying the policy code alone caught 1 of the 3. As an audit after the write it raised CPST in every arm, because a caught write is still a write and a false alarm costs a hand-off. The same verdicts applied as a gate before the write would lower CPST on the arms that made unsafe writes and raise it on the cascade, which made none. The trade-off is explicit: with an 8% false-alarm rate and a 4 USD hand-off, the gate costs about 0.32 USD per closed ticket, so it pays where more than about 0.6% of closed tickets carry a 50 USD mistake.
+**Result.** On 260 closed tickets it flagged 3 of the 4 bad closes and raised 20 false alarms on 256 good ones. It caught a guessed refund in one trial and accepted the same guess in another. Replaying the policy code alone caught 1 of the 4. As an audit after the write it raised CPST in every arm, because a caught write is still a write and a false alarm costs a hand-off. The same verdicts applied as a gate before the write would lower CPST on the arms that made unsafe writes and raise it on the cascade, which made none in the trials judged. With an 8% false-alarm rate and a 4 USD hand-off, the gate costs about 0.32 USD per closed ticket, so it pays where more than about 0.7% of closed tickets carry a 50 USD mistake, more if it misses some.
 
 **What it cost.** It ran after the fact and is not wired in as a gate or a retry loop, so the gate figure is a projection from its verdicts. Building the gate is the next step.
 
@@ -120,14 +120,6 @@ After the first model results I found one ticket whose expected answer is arguab
 - Prompt caching and reasoning-effort tuning. At these token prices they would not move CPST.
 - A learned router. The report gives the upper bound a per-ticket router could reach, which is the number to look at before building one.
 
-## When I would choose which architecture
+## Which architecture, when
 
-This is the table from the README with the reasoning behind each row.
-
-- **Tools, guarded,** when a wrong write is cheap to reverse and there is no time to write code per intent. With the unsafe-write price at zero it matched the cascade, and it needs no per-intent work. The guard is cheap insurance against rule violations, which did occur.
-- **Cascade** when a wrong write is expensive and most volume falls on a few stable intents. It was at the floor on the main model and the cheapest arm on both small models. Only about 15% of tickets reach the agent loop.
-- **Extract alone, version 2,** when every action has to be explained by code a reviewer can read. The model never touches the API. The price is the highest hand-off rate, 36% here.
-- **People** when a hand-off costs less than about 0.70 USD. Below that the small tools arm does not beat all-human handling on this ticket mix.
-- **A stronger model with plain tools** when it is available, reliable and within a few times the token price. The large model removed the small model's unsafe write with no architecture work. Its endpoint also went down for an hour.
-
-What would change these choices: a measured production ticket mix, real prices for a hand-off and a wrong write, and a frontier model's error rate on the fallback.
+The table and the reasoning are in the [README](../README.md#what-i-would-keep-and-what-i-would-change-next). What would change those choices: a measured production ticket mix, real prices for a hand-off and a wrong write, more ambiguous tickets, and a frontier model's error rate.

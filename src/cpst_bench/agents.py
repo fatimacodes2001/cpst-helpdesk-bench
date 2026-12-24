@@ -4,9 +4,9 @@ tools    A/B: a model with tool calling works the ticket end to end.
 extract  C:   one LLM call turns the ticket into a typed request, then code
               resolves the records, applies the runbook, executes and checks
               the result. No LLM touches the API.
-cascade  D:   C first. Tickets the typed path cannot express go to a stronger
-              model with tool calling, behind a guard that refuses writes the
-              runbook forbids.
+cascade  D:   C first. Tickets C abstains on go to tool calling (on the same
+              model or a stronger one), behind a guard that refuses writes the
+              policy code forbids.
 
 Every LLM call appends its token usage to `calls`, tagged with a phase, so
 cost can be attributed per arm and per phase.

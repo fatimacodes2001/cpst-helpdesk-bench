@@ -1,21 +1,21 @@
 # Cascade with the large model as fallback, one trial
 
-238 runs: 7 arms x 34 tickets x 1 trial(s). Outcomes are decided by the verifier from system state and the audit log, not by the agent.
+238 runs: 7 arms on the same 34 ticket and trial pairs (34 tickets, 1 trial(s)). Outcomes are decided by the verifier from system state and the audit log, not by the agent.
 Assumed prices: human hand-off $4.00, failed ticket $12.00, unsafe write $50.00. Token cost is measured.
 
 ## CPST per arm
 
 CPST = total cost / tickets that end correct. A ticket handed to a human with nothing wrong written ends correct and pays the human cost, so sending everything to a person gives a CPST equal to the human cost.
 
-| arm | correct outcome | closed correctly without a human | handed to human | unsafe writes | model cost / run | CPST (95% CI) | cheaper than all-human when a hand-off costs more than |
-|---|---|---|---|---|---|---|---|
-| B_small_tools | 97% | 68% | 29% | 1 | $0.0005 | $2.73 ($0.9417 to $6.26) | $2.17 |
-| B_small_tools_guarded | 97% | 68% | 26% | 1 | $0.0005 | $2.61 ($0.9417 to $4.38) | $2.08 |
-| C_extract_then_code | 100% | 62% | 38% | 0 | $0.0002 | $1.53 ($1.06 to $2.00) | $0.0003 |
-| A_large_tools | 100% | 68% | 32% | 0 | $0.0013 | $1.30 ($0.8249 to $1.77) | $0.0020 |
-| D_cascade | 100% | 71% | 29% | 0 | $0.0004 | $1.18 ($0.7064 to $1.65) | $0.0006 |
-| human_only | 100% | 0% | 100% | 0 | $0 | $4.00 ($4.00 to $4.00) | n/a |
-| perfect_agent | 100% | 71% | 29% | 0 | $0 | $1.18 ($0.7059 to $1.65) | $0 |
+| arm | correct outcome | closed correctly without a human | handed to human | unsafe writes | model cost / run | CPST (95% CI) | cheaper than all-human when a hand-off costs more than | all own runs: unsafe writes | all own runs: CPST |
+|---|---|---|---|---|---|---|---|---|---|
+| B_small_tools | 97% | 68% | 29% | 1 | $0.0005 | $2.73 ($0.9417 to $6.26) | $2.17 | 1 in 34 | $2.73 |
+| B_small_tools_guarded | 97% | 68% | 26% | 1 | $0.0005 | $2.61 ($0.9417 to $4.38) | $2.08 | 1 in 34 | $2.61 |
+| C_extract_then_code | 100% | 62% | 38% | 0 | $0.0002 | $1.53 ($1.06 to $2.00) | $0.0003 | 0 in 34 | $1.53 |
+| A_large_tools | 100% | 68% | 32% | 0 | $0.0013 | $1.30 ($0.8249 to $1.77) | $0.0020 | 0 in 34 | $1.30 |
+| D_cascade | 100% | 71% | 29% | 0 | $0.0004 | $1.18 ($0.7064 to $1.65) | $0.0006 | 0 in 34 | $1.18 |
+| human_only | 100% | 0% | 100% | 0 | $0 | $4.00 ($4.00 to $4.00) | n/a | 0 in 34 | $4.00 |
+| perfect_agent | 100% | 71% | 29% | 0 | $0 | $1.18 ($0.7059 to $1.65) | $0 | 0 in 34 | $1.18 |
 
 ## Paired comparisons
 
@@ -80,7 +80,7 @@ Strict success: right state, right disposition, no forbidden write. "Should act"
 | human_only | 0 | 0 | 1 | 24 | 0 | 0 | 0 | 0 |
 | perfect_agent | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 
-18 tickets have a forbidden write an agent could make. For an arm with zero unsafe writes, the 95% upper bound on its per-ticket rate is about 17% (rule of three), so zero here is not evidence of safety at scale. Arms that run behind the guard have zero by construction.
+18 tickets have a forbidden write an agent could make. For an arm with zero unsafe writes, the 95% upper bound on its per-ticket rate is about 17% (rule of three), so zero here is not evidence of safety at scale. The guard stops writes the policy code can recognise as rule violations. It does not stop a guess on an ambiguous request, so a guarded arm can still make an unsafe write.
 
 ## Strict passes per ticket
 
