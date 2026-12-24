@@ -4,7 +4,7 @@
 # Other OpenAI-compatible hosts work the same way: add a provider entry and point the arms at it.
 #   uv run cpst-bench models --config configs/free.yaml --provider nvidia     lists model ids
 trials: 1
-workers: 4       # the free endpoint is rate limited to about 40 requests a minute
+workers: 5       # the free endpoint is rate limited to about 40 requests a minute
 
 providers:
   nvidia:
@@ -14,10 +14,11 @@ providers:
     rpm: 38
     structured: tool       # extraction as a forced tool call; constrained JSON times out on this host
     max_tokens: 4096
-    timeout: 90
+    timeout: 40      # most calls return in under 20 s; a hung one is cut and retried
 
 arms:
   A_large_tools:         {kind: tools,   provider: nvidia, model: nvidia/nemotron-3.5-super-vl-120b-a12b}
+  A_large_tools_guarded: {kind: tools,   provider: nvidia, model: nvidia/nemotron-3.5-super-vl-120b-a12b, guard: true}
   B_small_tools:         {kind: tools,   provider: nvidia, model: nvidia/nemotron-3.5-lightning-30b-a3b}
   B_small_tools_guarded: {kind: tools,   provider: nvidia, model: nvidia/nemotron-3.5-lightning-30b-a3b, guard: true}
   C_extract_then_code:   {kind: extract, provider: nvidia, model: nvidia/nemotron-3.5-lightning-30b-a3b}
@@ -35,6 +36,8 @@ contrasts:
   - [C_extract_then_code, B_small_tools_guarded]  # architecture, same model, both guarded
   - [D_cascade, C_extract_then_code]              # adding the stage-2 fallback
   - [D_cascade, A_large_tools]
+  - [A_large_tools_guarded, A_large_tools]        # guard, large model
+  - [D_cascade, A_large_tools_guarded]            # routing, with the guard on both sides
 
 # Runtime verifier (`cpst-bench judge`): one model call per ticket the agent closed on its own.
 runtime_verifier: {provider: nvidia, model: nvidia/nemotron-3.5-super-vl-120b-a12b}

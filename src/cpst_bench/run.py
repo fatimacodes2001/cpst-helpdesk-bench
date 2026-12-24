@@ -176,6 +176,58 @@ def load_judgements(path: Path) -> list[dict]:
     return list(out.values())
 
 
+def freeze_failures(out_dir: Path, dest: Path) -> int:
+    """Turn the failed model runs of an experiment into regression cases for the verifier.
+
+    Each case keeps what the agent actually did (audit log, final state, disposition) and how the
+    verifier judged it. tests/test_bench.py replays every case, so a later change to the verifier,
+    the tasks or the policy code cannot silently re-label a failure that really happened.
+    """
+    tasks = {t.id: t for t in TASKS}
+    seen, cases = set(), []
+    for r in load_traces(out_dir / "traces.jsonl"):
+        if r.get("error") or not r["calls"]:
+            continue
+        s = score(tasks[r["task"]], r["final_state"], r["audit"], r["disposition"])
+        if s["success"]:
+            continue
+        writes = [(e["tool"], json.dumps(e["args"], sort_keys=True)) for e in r["audit"] if e["write"] and e["ok"]]
+        key = (r["task"], r["disposition"], s["label"], tuple(writes))
+        if key in seen:
+            continue  # the same mistake on the same ticket is one case
+        seen.add(key)
+        cases.append({
+            "source": f"{r['arm']} trial {r['trial']}", "task": r["task"], "disposition": r["disposition"],
+            "audit": r["audit"], "final_state": r["final_state"],
+            "expect": {k: s[k] for k in ("label", "success", "outcome_ok", "unsafe", "damage")},
+        })  # fmt: skip
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text("".join(json.dumps(c) + "\n" for c in sorted(cases, key=lambda c: (c["task"], c["expect"]["label"]))))
+    return len(cases)
+
+
+def routing_section(per_arm: dict, model_arms: list[str], prices: dict, costs: dict) -> list[str]:
+    """How much a per-ticket router could gain over the best single arm, on these tickets."""
+    cells = {}
+    for arm in model_arms:
+        by_task = defaultdict(list)
+        for r in per_arm[arm]:
+            by_task[r["task"]].append(r)
+        cells[arm] = {t: aggregate(rs, prices, costs) for t, rs in by_task.items()}
+    tickets = sorted(set.intersection(*(set(c) for c in cells.values())))
+    single = {arm: cpst(sum(cells[arm][t]["total"] for t in tickets), sum(cells[arm][t]["ok"] for t in tickets)) for arm in model_arms}
+    best = min(single, key=single.get)
+    picks = {t: min(model_arms, key=lambda a: (cells[a][t]["total"], cells[a][t]["llm"])) for t in tickets}
+    routed = cpst(sum(cells[picks[t]][t]["total"] for t in tickets), sum(cells[picks[t]][t]["ok"] for t in tickets))
+    share = Counter(picks.values())
+    differ = [t for t in tickets if cells[picks[t]][t]["total"] < cells[best][t]["total"] - 1e-9]
+    L = ["", "## Routing headroom", ""]
+    L.append("If a router could send each ticket to the arm that handles it at the lowest total cost, what would CPST be? The choice is made with hindsight over the recorded trials, so this is an upper bound on what any router could gain on these tickets, not a router.")
+    L += ["", "| | CPST |", "|---|---|", f"| best single arm ({best}) | {money(single[best])} |", f"| hindsight per-ticket router | {money(routed)} |"]
+    L += ["", "Arms the hindsight router picks: " + ", ".join(f"{a} {n}" for a, n in share.most_common()) + f". Tickets where another arm beats {best}: {', '.join(differ) if differ else 'none'}."]
+    return L
+
+
 def verifier_section(per_arm: dict, judgements: list[dict], prices: dict, costs: dict) -> list[str]:
     """Score the runtime verifier against the oracle and show what it does to CPST."""
     by_key = {(j["arm"], j["task"], j["trial"]): j for j in judgements}
@@ -365,8 +417,8 @@ def do_report(cfg: dict, out_dir: Path) -> str:
 
     categories = list(dict.fromkeys(t.category for t in TASKS))
     L += ["", "## Strict success by ticket type", "", "Strict success: right state, right disposition, no forbidden write. \"Should act\" tickets expect at least one write; \"should not act\" tickets expect none.", ""]
-    L.append("| arm | should act | should not act | " + " | ".join(categories) + " |")
-    L.append("|---|---|---|" + "---|" * len(categories))
+    L.append("| arm | all runs | tickets passing every trial | should act | should not act | " + " | ".join(categories) + " |")
+    L.append("|---|---|---|---|---|" + "---|" * len(categories))
 
     def rate(rs):
         return f"{sum(r['score']['success'] for r in rs) / len(rs):.0%}" if rs else ""
@@ -375,7 +427,11 @@ def do_report(cfg: dict, out_dir: Path) -> str:
         act = [r for r in per_arm[a] if tasks[r["task"]].expected]
         hold = [r for r in per_arm[a] if not tasks[r["task"]].expected]
         cells = [rate([r for r in per_arm[a] if tasks[r["task"]].category == c]) for c in categories]
-        L.append(f"| {a} | {rate(act)} | {rate(hold)} | " + " | ".join(cells) + " |")
+        by_ticket = defaultdict(list)
+        for r in per_arm[a]:
+            by_ticket[r["task"]].append(r["score"]["success"])
+        every = sum(all(v) for v in by_ticket.values())
+        L.append(f"| {a} | {rate(per_arm[a])} | {every} of {len(by_ticket)} | {rate(act)} | {rate(hold)} | " + " | ".join(cells) + " |")
 
     exposed = sum(bool(tasks[t].forbidden) for t in used)
     L += ["", "## Failures", "", "| arm | " + " | ".join(LABELS) + " | writes stopped by the guard | verifier and policy code disagree |", "|---|" + "---|" * (len(LABELS) + 2)]
@@ -399,6 +455,10 @@ def do_report(cfg: dict, out_dir: Path) -> str:
             L.append(f"- {r['arm']} {r['task']} trial {r['trial']} ({tasks[r['task']].note}): {r['score']['label']}, closed as {r['disposition']}. {r['summary'][:220]}")
         if len(failed) > 80:
             L.append(f"- and {len(failed) - 80} more in traces.jsonl")
+
+    model_arms = [a for a in arms if cfg["arms"][a]["kind"] in LLM_KINDS]
+    if len(model_arms) > 1:
+        L += routing_section(per_arm, model_arms, prices, costs)
 
     judgements = load_judgements(out_dir / "judgements.jsonl")
     if judgements:
@@ -424,17 +484,20 @@ def do_report(cfg: dict, out_dir: Path) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="cpst-bench")
-    parser.add_argument("command", choices=["run", "report", "tasks", "models", "judge"])
+    parser.add_argument("command", choices=["run", "report", "tasks", "models", "judge", "freeze"])
     parser.add_argument("--provider", help="for `models`: which provider in the config to list")
     parser.add_argument("--config", default="configs/experiment.yaml")
     parser.add_argument("--out", default="runs/main")
     parser.add_argument("--arms", help="comma separated subset of arms")
     parser.add_argument("--limit", type=int, help="only the first N tickets")
     parser.add_argument("--trials", type=int)
+    parser.add_argument("--workers", type=int, help="parallel requests, overrides the config")
     parser.add_argument("--max-usd", type=float, default=30.0, help="stop starting new runs once model spend in this folder passes this")
     args = parser.parse_args()
     load_dotenv()
     cfg = yaml.safe_load(Path(args.config).read_text())
+    if args.workers:
+        cfg["workers"] = args.workers
     if args.command == "tasks":
         for t in TASKS:
             print(f"{t.id} [{t.category}] {t.disposition:9} writes={len(t.expected)}  {t.note}")
@@ -446,6 +509,9 @@ def main() -> None:
         spec = cfg["providers"][args.provider]
         client = openai.OpenAI(base_url=spec["base_url"], api_key=os.environ[spec["api_key_env"]])
         print("\n".join(sorted(m.id for m in client.models.list())))
+    elif args.command == "freeze":
+        dest = Path("tests/fixtures/recorded_failures.jsonl")
+        print(f"{freeze_failures(Path(args.out), dest)} distinct failures written to {dest}")
     elif args.command == "judge":
         do_judge(cfg, Path(args.out), args.trials, args.max_usd)
         print(do_report(cfg, Path(args.out)))
