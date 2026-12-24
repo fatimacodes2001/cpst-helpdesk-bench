@@ -58,13 +58,14 @@ STOP_REASONS = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tok
 class OpenAICompatLLM:
     """Any endpoint that implements OpenAI chat completions with tool calling."""
 
-    def __init__(self, base_url=None, api_key=None, rpm=None, structured="json_schema", max_tokens=8192, client=None):
+    def __init__(self, base_url=None, api_key=None, rpm=None, structured="json_schema", max_tokens=8192, timeout=90, client=None):
         if client is None:
             import openai
 
-            client = openai.OpenAI(base_url=base_url, api_key=api_key, max_retries=8)
+            # a short timeout with retries: free endpoints sometimes queue a request for minutes
+            client = openai.OpenAI(base_url=base_url, api_key=api_key, max_retries=4, timeout=timeout)
         self.client = client
-        self.structured = structured  # json_schema where the provider supports it, else json_object
+        self.structured = structured  # json_schema, json_object, or tool (the schema as a forced tool call)
         self.max_tokens = max_tokens
         self.interval = 60.0 / rpm if rpm else 0.0  # free tiers are rate limited per minute
         self._lock = threading.Lock()
@@ -89,6 +90,10 @@ class OpenAICompatLLM:
             ]
         if schema and self.structured == "json_schema":
             kwargs["response_format"] = {"type": "json_schema", "json_schema": {"name": "ticket_request", "schema": schema, "strict": True}}
+        elif schema and self.structured == "tool":
+            # Some hosts are slow or unreliable at constrained JSON but good at tool calls.
+            kwargs["tools"] = [{"type": "function", "function": {"name": "submit_request", "description": "Record what the customer is asking for.", "parameters": schema}}]
+            kwargs["tool_choice"] = {"type": "function", "function": {"name": "submit_request"}}
         elif schema:
             kwargs["response_format"] = {"type": "json_object"}
             system = f"{system}\n\nReply with one JSON object that matches this JSON Schema:\n{json.dumps(schema)}"
@@ -109,6 +114,10 @@ class OpenAICompatLLM:
                 args = {"unparsed_arguments": call.function.arguments}  # the mock API answers bad_request
             content.append(Block(type="tool_use", id=call.id, name=call.function.name, input=args))
         stop = "tool_use" if any(b.type == "tool_use" for b in content) else STOP_REASONS.get(choice.finish_reason, choice.finish_reason)
+        if schema and self.structured == "tool" and stop == "tool_use":
+            # hand the forced call back as the JSON text the extraction step expects
+            content = [Block(type="text", text=json.dumps(next(b.input for b in content if b.type == "tool_use")))]
+            stop = "end_turn"
         u = raw.usage
         cached = getattr(getattr(u, "prompt_tokens_details", None), "cached_tokens", 0) or 0
         usage = {
@@ -174,7 +183,7 @@ def build_llm(cfg: dict, arms: list[str]) -> Router | None:
             key = os.environ.get(spec["api_key_env"])
             if not key:
                 raise SystemExit(f"provider {name}: environment variable {spec['api_key_env']} is not set")
-            providers[name] = OpenAICompatLLM(spec["base_url"], key, spec.get("rpm"), spec.get("structured", "json_schema"), spec.get("max_tokens", 8192))
+            providers[name] = OpenAICompatLLM(spec["base_url"], key, spec.get("rpm"), spec.get("structured", "json_schema"), spec.get("max_tokens", 8192), spec.get("timeout", 90))
         else:
             raise SystemExit(f"provider {name}: unknown kind {spec['kind']}")
     return Router(providers, model_provider)

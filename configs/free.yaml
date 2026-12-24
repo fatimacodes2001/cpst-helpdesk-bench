@@ -1,37 +1,47 @@
-# Same experiment on a free, OpenAI-compatible provider.
-# 1. Put the key in .env (for example MISTRAL_API_KEY=...).
-# 2. List the provider's models:   uv run cpst-bench models --config configs/free.yaml --provider mistral
-# 3. Replace LARGE_MODEL and SMALL_MODEL below, and set their list prices from the provider's pricing page.
-#    Tokens are priced at list price even when the tier is free, so CPST reflects what the run would cost.
+# The same experiment on NVIDIA's free hosted endpoints (build.nvidia.com), which speak the
+# OpenAI chat-completions format. Key goes in .env as NVIDIA_API_KEY.
+#   uv run cpst-bench run --config configs/free.yaml --out runs/nvidia
+# Other OpenAI-compatible hosts work the same way: add a provider entry and point the arms at it.
+#   uv run cpst-bench models --config configs/free.yaml --provider nvidia     lists model ids
 trials: 1
-workers: 1       # free tiers limit requests per minute
+workers: 2       # the free endpoint queues parallel requests
 
 providers:
-  mistral:    {kind: openai_compatible, base_url: https://api.mistral.ai/v1,      api_key_env: MISTRAL_API_KEY,  rpm: 30}
-  cerebras:   {kind: openai_compatible, base_url: https://api.cerebras.ai/v1,     api_key_env: CEREBRAS_API_KEY, rpm: 20}
-  groq:       {kind: openai_compatible, base_url: https://api.groq.com/openai/v1, api_key_env: GROQ_API_KEY,     rpm: 20}
-  openrouter: {kind: openai_compatible, base_url: https://openrouter.ai/api/v1,   api_key_env: OPENROUTER_API_KEY, rpm: 15}
+  nvidia:
+    kind: openai_compatible
+    base_url: https://integrate.api.nvidia.com/v1
+    api_key_env: NVIDIA_API_KEY
+    rpm: 30
+    structured: tool       # extraction as a forced tool call; constrained JSON times out on this host
+    max_tokens: 4096
+    timeout: 90
 
 arms:
-  A_large_tools:         {kind: tools,   provider: mistral, model: LARGE_MODEL}
-  B_small_tools:         {kind: tools,   provider: mistral, model: SMALL_MODEL}
-  B_small_tools_guarded: {kind: tools,   provider: mistral, model: SMALL_MODEL, guard: true}
-  C_extract_then_code:   {kind: extract, provider: mistral, model: SMALL_MODEL}
-  D_cascade:             {kind: cascade, provider: mistral, model: SMALL_MODEL, escalation_model: LARGE_MODEL}
+  A_large_tools:         {kind: tools,   provider: nvidia, model: nvidia/nemotron-3.5-super-vl-120b-a12b}
+  B_small_tools:         {kind: tools,   provider: nvidia, model: nvidia/nemotron-3.5-lightning-30b-a3b}
+  B_small_tools_guarded: {kind: tools,   provider: nvidia, model: nvidia/nemotron-3.5-lightning-30b-a3b, guard: true}
+  C_extract_then_code:   {kind: extract, provider: nvidia, model: nvidia/nemotron-3.5-lightning-30b-a3b}
+  D_cascade:
+    kind: cascade
+    provider: nvidia
+    model: nvidia/nemotron-3.5-lightning-30b-a3b
+    escalation_model: nvidia/nemotron-3.5-super-vl-120b-a12b
   human_only:            {kind: always_escalate}
   perfect_agent:         {kind: reference}
 
 contrasts:
-  - [A_large_tools, B_small_tools]
-  - [B_small_tools_guarded, B_small_tools]
-  - [C_extract_then_code, B_small_tools_guarded]
-  - [D_cascade, C_extract_then_code]
+  - [A_large_tools, B_small_tools]                # model size
+  - [B_small_tools_guarded, B_small_tools]        # guard
+  - [C_extract_then_code, B_small_tools_guarded]  # architecture, same model, both guarded
+  - [D_cascade, C_extract_then_code]              # adding the stage-2 fallback
   - [D_cascade, A_large_tools]
 
-# USD per million tokens at list price. Fill in before running; the run refuses to start without them.
-prices: {}
-#  LARGE_MODEL: {input: 0.0, output: 0.0, cache_read: 0.0, cache_write: 0.0}
-#  SMALL_MODEL: {input: 0.0, output: 0.0, cache_read: 0.0, cache_write: 0.0}
+# USD per million tokens. The free endpoint has no price, so tokens are priced at what paid hosts
+# charge for the same open-weight models (typical figures from price aggregators, Dec 2026; hosts
+# vary by about 2x). The report re-prices stored traces, so changing these needs no re-run.
+prices:
+  nvidia/nemotron-3.5-super-vl-120b-a12b: {input: 0.20, output: 0.50, cache_read: 0.20, cache_write: 0.20}
+  nvidia/nemotron-3.5-lightning-30b-a3b:  {input: 0.06, output: 0.24, cache_read: 0.06, cache_write: 0.06}
 
 costs:
   human_escalation: 4.00

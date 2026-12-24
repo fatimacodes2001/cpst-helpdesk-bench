@@ -29,6 +29,7 @@ class Outcome:
     summary: str = ""
     calls: list = field(default_factory=list)
     stage2: bool = False
+    extraction: object = None  # what the extraction call returned, kept for failure analysis
 
 
 def ticket_prompt(ticket: Ticket) -> str:
@@ -152,11 +153,13 @@ def extract(llm, ticket: Ticket, out: Outcome, *, model, effort=None) -> dict | 
         model=model, system=SYSTEM_EXTRACT, messages=[{"role": "user", "content": ticket_prompt(ticket)}], schema=EXTRACT_SCHEMA, effort=effort
     )
     out.calls.append({**usage, "phase": "extract"})
+    text = next((b.text for b in response.content if b.type == "text"), None)
+    out.extraction = text
     if response.stop_reason != "end_turn":  # truncated or refused: do not trust partial JSON
         return None
-    text = next((b.text for b in response.content if b.type == "text"), None)
     try:
         data = json.loads(text)
+        out.extraction = data
         requests = data.get("requests")
         return data if isinstance(requests, list) and all(isinstance(r, dict) for r in requests) else None
     except (TypeError, ValueError, AttributeError):

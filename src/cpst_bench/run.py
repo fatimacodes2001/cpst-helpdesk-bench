@@ -103,6 +103,7 @@ def do_run(cfg: dict, out_dir: Path, arms: list[str], limit: int | None, trials:
             "disposition": out.disposition,
             "summary": out.summary,
             "stage2": out.stage2,
+            "extraction": out.extraction,
             "calls": out.calls,
             "audit": world.audit,
             "final_state": world.state,
@@ -190,6 +191,8 @@ def interval(values: list[float]) -> tuple[float, float]:
 def money(x: float | None) -> str:
     if x is None or x == float("inf"):
         return "n/a"
+    if abs(x) < 0.00005:
+        return "$0"
     return f"${x:,.2f}" if abs(x) >= 1 else f"${x:.4f}"
 
 

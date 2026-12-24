@@ -414,8 +414,8 @@ def test_runner_resumes_and_report_is_balanced(tmp_path):
     assert len((tmp_path / "traces.jsonl").read_text().splitlines()) == 2 * 2 * len(TASKS)
     (tmp_path / "traces.jsonl").open("a").write('{"arm": "ref", "task": "T01", "tri')  # a line cut off mid-write
     report = do_report(CFG, tmp_path)
-    assert "| ref | 100% | 71% | 29% | 0 | $0.0000 | $1.18 " in report  # the floor: tickets that need a human still cost one
-    assert "| human_only | 100% | 0% | 100% | 0 | $0.0000 | $4.00 ($4.00 to $4.00) | n/a |" in report
+    assert "| ref | 100% | 71% | 29% | 0 | $0 | $1.18 " in report  # the floor: tickets that need a human still cost one
+    assert "| human_only | 100% | 0% | 100% | 0 | $0 | $4.00 ($4.00 to $4.00) | n/a |" in report
 
 
 def test_api_error_keeps_what_happened_is_not_scored_and_is_retried(tmp_path):
