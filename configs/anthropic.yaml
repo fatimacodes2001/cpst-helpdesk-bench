@@ -1,4 +1,8 @@
-# One file drives the whole comparison: arms, prices and cost assumptions.
+# The frontier-against-small version of the experiment: Claude Opus 5.5 and Claude Haiku 5.5.
+# NOT RUN. It needs ANTHROPIC_API_KEY in .env; by the list prices below one trial is a few USD,
+# almost all of it the Opus arm.
+#
+#   uv run cpst-bench run --config configs/anthropic.yaml --out runs/anthropic
 trials: 3        # each ticket is run this many times per arm
 workers: 4
 

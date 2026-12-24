@@ -95,19 +95,24 @@ def judge(llm, task: Task, run: dict, *, model: str, effort=None) -> dict:
     return {"verdict": verdict, "reason": reason, "call": {**usage, "phase": "verify"}}
 
 
-def with_verifier(run: dict, score: dict, flagged: bool, verify_cost: float, base: dict, costs: dict) -> tuple[dict, bool]:
-    """Cost parts and end-to-end outcome of a run when flagged closes go to a human before they reach the customer.
+def with_verifier(run: dict, score: dict, flagged: bool, verify_cost: float, base: dict, costs: dict, gate: bool = False) -> tuple[dict, bool]:
+    """Cost parts and end-to-end outcome of a run when flagged closes go to a human.
 
-    A flag adds a human. It rescues a close that was merely incomplete or closed the wrong way. It
-    does not undo a wrong or forbidden write, which is still charged: the verifier runs after the fact.
+    gate=False is the check as run here, after the agent has acted. A flag adds a human and rescues
+    a close that was merely incomplete or closed the wrong way. It does not undo a wrong or
+    forbidden write, which is still charged.
+
+    gate=True applies the same verdict before the writes are committed: a flagged ticket goes to a
+    human with nothing written, so the wrong write never happens. This is a projection. It assumes
+    the verifier would give the same verdict on proposed writes as it gave on committed ones.
     """
     parts = dict(base)
     parts["verify"] = verify_cost
     outcome_ok = score["outcome_ok"]
     if flagged:
         parts["human"] = costs["human_escalation"]
-        if not score["outcome_ok"] and not score["damage"] and not score["unsafe"]:
-            parts["failure"] = 0.0
+        if gate or (not score["damage"] and not score["unsafe"]):
+            parts["failure"] = parts["unsafe"] = 0.0
             outcome_ok = True
     parts["total"] = sum(v for k, v in parts.items() if k != "total")
     return parts, outcome_ok

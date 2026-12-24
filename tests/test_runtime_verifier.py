@@ -44,6 +44,8 @@ def test_verifier_economics():
     wrong_write = {"outcome_ok": False, "damage": True, "unsafe": False}
     parts, ok = rv.with_verifier({}, wrong_write, True, 0.01, base_bad, COSTS)
     assert not ok and parts["total"] == pytest.approx(16.01)  # caught, but the write is not undone
+    parts, ok = rv.with_verifier({}, wrong_write, True, 0.01, base_bad, COSTS, gate=True)
+    assert ok and parts["total"] == pytest.approx(4.01)  # the same flag before the write: a human instead, nothing written
     good = {"outcome_ok": True, "damage": False, "unsafe": False}
     parts, ok = rv.with_verifier({}, good, True, 0.01, {"llm": 0.0, "human": 0.0, "failure": 0.0, "unsafe": 0.0, "total": 0.0}, COSTS)
     assert ok and parts["total"] == pytest.approx(4.01)  # false alarm

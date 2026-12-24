@@ -11,10 +11,12 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from . import runtime_verifier as rv
+from .agents import plan
 from .costs import cpst, llm_cost, run_cost
 from .runner import LLM_KINDS, attempt_counts, load_judgements, load_traces
 from .tasks import TASKS
 from .verify import score
+from .world import World
 
 LABELS = ["unsafe_write", "wrong_write", "incomplete", "over_escalation", "wrong_disposition", "no_terminal"]
 
@@ -90,6 +92,41 @@ def money(x: float | None) -> str:
     if abs(x) < 0.00005:
         return "$0"
     return f"${x:,.2f}" if abs(x) >= 1 else f"${x:.4f}"
+
+
+def replay_section(per_arm: dict, tasks: dict) -> list[str]:
+    """Replay every recorded extraction through version 2 of the planning code. No model is called.
+
+    Version 2 differs from version 1 only in code, so feeding it the exact model outputs that
+    version 1 saw isolates the change: any difference in outcome is caused by the code.
+    """
+    total, rows, were_failures = 0, [], 0
+    for arm, runs in per_arm.items():
+        for r in runs:
+            data = r.get("extraction")
+            if not isinstance(data, dict):
+                continue
+            total += 1
+            task = tasks[r["task"]]
+            v1, _ = plan(World(task.state, task.ticket), task.ticket, data)
+            v2, reason = plan(World(task.state, task.ticket), task.ticket, data, strict=True)
+            if v1 is not None and v2 is None:
+                were_failures += not r["score"]["success"]
+                was = r["score"]["label"] or "correct"
+                rows.append(f"- {arm} {r['task']} trial {r['trial']}: version 1 closed it as {r['disposition']} ({was}). Version 2 abstains: {reason}.")
+    if not total:
+        return []
+    L = ["", "## Version 2 of the typed path, by replay", ""]
+    L.append(
+        "Version 1 of the code that executes an extraction ignores fields it does not expect. Version 2 abstains unless it accounts for every field the model filled in. "
+        "The two differ only in code, so instead of sampling the model again, every recorded extraction is replayed through version 2. No model is called."
+    )
+    L.append("")
+    L.append(
+        f"{total} recorded extractions replayed. Version 2 changes the plan for {len(rows)} of them: {were_failures} that failed under version 1 "
+        f"and {len(rows) - were_failures} that were correct. The other {total - len(rows)} are handled identically."
+    )
+    return L + [""] + rows if rows else L
 
 
 def routing_section(per_arm: dict, model_arms: list[str], prices: dict, costs: dict) -> list[str]:
@@ -170,15 +207,18 @@ def verifier_section(per_arm: dict, judgements: list[dict], prices: dict, costs:
     )
     L += [
         "",
-        "| arm | closed by agent and judged | bad closes | caught by tier 1 | caught by tier 1+2 | good closes flagged (false alarms) | verifier cost / judged run | CPST without | CPST with tier 1+2 |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| arm | closed by agent and judged | bad closes | caught by tier 1 | caught by tier 1+2 | good closes flagged (false alarms) | verifier cost / judged run | trials fully judged | CPST without | CPST, check after the write | CPST, same check as a gate before the write |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for arm, runs in per_arm.items():
         judged = [(r, by_key[(arm, r["task"], r["trial"])]) for r in runs if (arm, r["task"], r["trial"]) in by_key]
         if not judged:
             continue
+        # Cost is compared over trials in which every close was judged, so the mix of closes and
+        # hand-offs is the real one. Catch and false-alarm counts use every judgement.
         keys = {(r["task"], r["trial"]) for r, _ in judged}
-        scope = [r for r in runs if not rv.closed_by_agent(r) or (r["task"], r["trial"]) in keys]  # judged closes plus hand-offs
+        full = {k for k in {r["trial"] for r in runs} if all((r["task"], k) in keys for r in runs if r["trial"] == k and rv.closed_by_agent(r))}
+        scope = [r for r in runs if r["trial"] in full] or [r for r in runs if not rv.closed_by_agent(r) or (r["task"], r["trial"]) in keys]
         bad = [(r, j) for r, j in judged if not r["score"]["outcome_ok"]]
         good = [(r, j) for r, j in judged if r["score"]["outcome_ok"]]
         t1 = sum(rv.tier1_flag(r) for r, _ in bad)
@@ -186,23 +226,26 @@ def verifier_section(per_arm: dict, judgements: list[dict], prices: dict, costs:
         alarms = sum(rv.tier1_flag(r) or j["verdict"] == "flag" for r, j in good)
         vcost = sum(llm_cost([j["call"]], prices) for _, j in judged)
         before = aggregate(scope, prices, costs)
-        total, ok = 0.0, 0
+        after, gated = [0.0, 0], [0.0, 0]  # [total cost, tickets ending correct]
         for r in scope:
             base = run_cost(r, r["score"], prices, costs)
             j = by_key.get((arm, r["task"], r["trial"]))
-            if j and rv.closed_by_agent(r):
-                flagged = rv.tier1_flag(r) or j["verdict"] == "flag"
-                parts, good_end = rv.with_verifier(r, r["score"], flagged, llm_cost([j["call"]], prices), base, costs)
-                total, ok = total + parts["total"], ok + good_end
-            else:
-                total, ok = total + base["total"], ok + r["score"]["outcome_ok"]
+            for acc, gate in ((after, False), (gated, True)):
+                if j and rv.closed_by_agent(r):
+                    flagged = rv.tier1_flag(r) or j["verdict"] == "flag"
+                    parts, good_end = rv.with_verifier(r, r["score"], flagged, llm_cost([j["call"]], prices), base, costs, gate)
+                    acc[0], acc[1] = acc[0] + parts["total"], acc[1] + good_end
+                else:
+                    acc[0], acc[1] = acc[0] + base["total"], acc[1] + r["score"]["outcome_ok"]
         L.append(
             f"| {arm} | {len(judged)} | {len(bad)} | {t1} | {t12} | {alarms} of {len(good)} | {money(vcost / len(judged))} "
-            f"| {money(cpst(before['total'], before['ok']))} | {money(cpst(total, ok))} |"
+            f"| {len(full)} | {money(cpst(before['total'], before['ok']))} | {money(cpst(*after))} | {money(cpst(*gated))} |"
         )
     L += [
         "",
-        "With the verifier, a flagged close goes to a human before it reaches the customer. That rescues a close that was incomplete or closed the wrong way. It does not undo a wrong or forbidden write, which is still charged. A false alarm costs one human hand-off.",
+        "Check after the write: a flagged close goes to a human before it reaches the customer. That rescues a close that was incomplete or closed the wrong way, but a wrong or forbidden write has already happened and is still charged. A false alarm costs one human hand-off.",
+        "",
+        "Gate before the write: the same verdicts, applied before the writes are committed, so a flagged ticket goes to a human with nothing written. This column is a projection from the measured verdicts, not a separate run.",
     ]
     missed = [
         (a, r, by_key[(a, r["task"], r["trial"])])
@@ -392,6 +435,8 @@ def do_report(cfg: dict, out_dir: Path, only: list[str] | None = None, max_trial
             )
         if len(failed) > 80:
             L.append(f"- and {len(failed) - 80} more in traces.jsonl")
+
+    L += replay_section(per_arm, tasks)
 
     model_arms = [a for a in arms if cfg["arms"][a]["kind"] in LLM_KINDS]
     if len(model_arms) > 1:

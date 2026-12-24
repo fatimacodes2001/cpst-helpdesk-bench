@@ -20,9 +20,9 @@ providers:
 
 # lightning = nvidia/nemotron-3.5-lightning-30b-a3b   small, the main model
 # glm       = z-ai/glm-5.3-flash                      small, a second family, to see if the ranking holds
-# super     = nvidia/nemotron-3.5-super-vl-120b-a12b  large; its endpoint went down after one trial
+# super     = nvidia/nemotron-3.5-super-vl-120b-a12b  large; its endpoint was down for about an hour mid-run
 arms:
-  # Architecture comparison on one small model, three trials.
+  # Architecture comparison on the small model, three trials.
   B_small_tools:         {kind: tools,   provider: nvidia, model: nvidia/nemotron-3.5-lightning-30b-a3b}
   B_small_tools_guarded: {kind: tools,   provider: nvidia, model: nvidia/nemotron-3.5-lightning-30b-a3b, guard: true}
   C_extract_then_code:   {kind: extract, provider: nvidia, model: nvidia/nemotron-3.5-lightning-30b-a3b}
@@ -32,24 +32,19 @@ arms:
     model: nvidia/nemotron-3.5-lightning-30b-a3b
     escalation_model: nvidia/nemotron-3.5-lightning-30b-a3b
 
-  # Version 2 of the typed path, written after the first full run. It abstains unless the code
-  # accounts for every field the model filled in (v1 silently dropped one and closed as resolved).
-  C_extract_v2:          {kind: extract, provider: nvidia, model: nvidia/nemotron-3.5-lightning-30b-a3b, strict: true}
-  D_cascade_small_v2:
-    kind: cascade
-    provider: nvidia
-    model: nvidia/nemotron-3.5-lightning-30b-a3b
-    escalation_model: nvidia/nemotron-3.5-lightning-30b-a3b
-    strict: true
+  # `strict: true` on an extract or cascade arm selects version 2 of the typed path, which abstains
+  # unless the code accounts for every field the model filled in. It was written after the first
+  # full run. The free quota ran out before it could be run as its own arm, so the report measures
+  # it by replaying the recorded extractions through the version 2 code instead.
 
   # The same three architectures on a second small model.
   B_glm_tools:           {kind: tools,   provider: nvidia, model: z-ai/glm-5.3-flash}
   C_glm_extract:         {kind: extract, provider: nvidia, model: z-ai/glm-5.3-flash}
   D_glm_cascade:         {kind: cascade, provider: nvidia, model: z-ai/glm-5.3-flash, escalation_model: z-ai/glm-5.3-flash}
 
-  # Large-model reference. One complete trial exists.
+  # Large model with tool calling, three trials (completed after its endpoint came back).
   A_large_tools:         {kind: tools,   provider: nvidia, model: nvidia/nemotron-3.5-super-vl-120b-a12b}
-  D_cascade:             # typed path on the small model, fallback to the large one
+  D_cascade:             # typed path on the small model, fallback to the large one. One complete trial.
     kind: cascade
     provider: nvidia
     model: nvidia/nemotron-3.5-lightning-30b-a3b
@@ -61,13 +56,13 @@ arms:
 # Each report compares its arms on the (ticket, trial) pairs they all have.
 reports:
   REPORT.md:
-    title: Results, small model, three trials
-    arms: [B_small_tools, B_small_tools_guarded, C_extract_then_code, C_extract_v2, D_cascade_small, D_cascade_small_v2, human_only, perfect_agent]
+    title: Results, three trials
+    arms: [A_large_tools, B_small_tools, B_small_tools_guarded, C_extract_then_code, D_cascade_small, human_only, perfect_agent]
   REPORT-second-model.md:
     title: The same architectures on a second small model, three trials
     arms: [B_small_tools, C_extract_then_code, D_cascade_small, B_glm_tools, C_glm_extract, D_glm_cascade, human_only, perfect_agent]
-  REPORT-large-model.md:
-    title: Results with the large model, one trial
+  REPORT-large-fallback.md:
+    title: Cascade with the large model as fallback, one trial
     trials: 1
     arms: [A_large_tools, B_small_tools, B_small_tools_guarded, C_extract_then_code, D_cascade, human_only, perfect_agent]
 
@@ -77,18 +72,18 @@ contrasts:
   - [C_extract_then_code, B_small_tools_guarded]  # architecture, same model, both guarded
   - [D_cascade_small, C_extract_then_code]        # adding the tool-calling fallback
   - [D_cascade_small, B_small_tools_guarded]
-  - [C_extract_v2, C_extract_then_code]           # the fix, typed path alone
-  - [D_cascade_small_v2, D_cascade_small]         # the fix, with the fallback
-  - [D_cascade_small_v2, B_small_tools_guarded]
   - [B_glm_tools, B_small_tools]                  # model family, tools
   - [C_glm_extract, C_extract_then_code]          # model family, extraction
   - [D_glm_cascade, D_cascade_small]              # model family, cascade
-  - [A_large_tools, B_small_tools]                # model size
+  - [A_large_tools, B_small_tools]                # model size, tools
+  - [D_cascade_small, A_large_tools]              # small-model cascade against large-model tools
+  - [D_cascade, D_cascade_small]                  # large against small as the fallback model
   - [D_cascade, A_large_tools]
 
 # Runtime verifier (`cpst-bench judge`): one model call per ticket an agent closed on its own.
-# A different model family from the main agent model, so it does not share its blind spots.
-runtime_verifier: {provider: nvidia, model: z-ai/glm-5.3-flash}
+# The large model checks the small model's work. (The second small family was the first choice,
+# but its free quota ran out during the run.)
+runtime_verifier: {provider: nvidia, model: nvidia/nemotron-3.5-super-vl-120b-a12b}
 
 # USD per million tokens. The free endpoint has no price, so tokens are priced at list price:
 # GLM from Z.ai's published rate, the Nemotron models from what paid hosts typically charge

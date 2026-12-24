@@ -186,3 +186,21 @@ def test_strict_plan_still_accepts_normal_extractions():
     assert s["success"]
     out, _, s = run({**EXTRACT, "strict": True}, find("order matters"), FakeLLM(extraction(request("change_plan", plan="pro"), request("set_seats", seats=12))))
     assert s["success"]
+
+
+def test_report_replays_recorded_extractions_through_version_two(tmp_path):
+    from helpers import CFG
+
+    from cpst_bench.report import do_report
+    from cpst_bench.runner import do_run
+
+    class Merging(FakeLLM):  # always returns the merged plan-and-seats request seen in the real run
+        def complete(self, **kwargs):
+            usage = {"model": kwargs["model"], "input": 500, "output": 50, "cache_read": 0, "cache_write": 0, "seconds": 1.0, "stop_reason": "end_turn"}
+            return extraction(request("change_plan", plan="pro", seats=12)), usage
+
+    cfg = {**CFG, "workers": 1, "arms": {"c": {"kind": "extract", "model": "small"}}}
+    do_run(cfg, tmp_path, ["c"], limit=TASKS.index(find("order matters")) + 1, trials=1, max_usd=10.0, llm=Merging())
+    report = do_report(cfg, tmp_path)
+    assert "## Version 2 of the typed path, by replay" in report
+    assert "Version 2 abstains: extraction has fields the code would ignore" in report
