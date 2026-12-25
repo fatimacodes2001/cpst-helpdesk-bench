@@ -2,7 +2,7 @@
 
 How the pieces fit together, and the one place each term is defined. Scoring rules are in [METHOD.md](METHOD.md). The reasons behind the design are in [DECISIONS.md](DECISIONS.md).
 
-Running and scoring are kept apart. `cpst-bench run` calls the agent's model and stores everything that happened. `cpst-bench report` reads what was stored and calls nothing. That lets me change the verifier, the prices, the cost assumptions or the typed path's code and get new numbers without paying for the models again.
+Running and scoring are kept apart. `cpst-bench run` calls the agent's model and stores everything that happened. `cpst-bench report` reads what was stored and calls nothing. A change to the verifier, the prices, the cost assumptions or the typed path's code therefore gives new numbers without paying for the models again.
 
 ## How a ticket is handled
 
@@ -110,7 +110,7 @@ One JSON line per arm, ticket and trial in `traces.jsonl`:
 | `stage2` | whether a cascade went on to the agent loop |
 | `error` | set when the run died on an API error. The run is kept, not scored, and retried by the next `run`. |
 
-`judgements.jsonl` has one line per runtime-verifier verdict: the run it refers to, accept or flag, the reason, the usage of that call and, for judgements made from now on, which version of the inputs it saw.
+`judgements.jsonl` has one line per runtime-verifier verdict: the run it refers to, accept or flag, the reason, the usage of that call and, for judgements made since the inputs were extended, which version of the inputs it saw.
 
 Replay and the pooled estimate need nothing else. A stored `extraction` is fed to a changed `plan`, and the result is scored like a live run.
 

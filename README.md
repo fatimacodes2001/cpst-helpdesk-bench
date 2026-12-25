@@ -8,7 +8,7 @@ What it shows:
 
 - The cost of a helpdesk agent is in hand-offs and wrong writes. Tokens are under 0.1% of it.
 - A code-first design looked best on the tickets it was tuned on and lost on new ones. On tickets written after the code was frozen, a guarded tool-calling agent cost $1.70 to $1.91 per successful task with no unsafe write, against $4.00 for all-human handling and $4.91 to $5.85 for the code-first cascade.
-- Only held-out tickets showed that. Every number here rebuilds from stored traces with no model call.
+- That result appeared only on held-out tickets. Every number here rebuilds from stored traces with no model call.
 
 ## Table of contents
 
@@ -30,7 +30,7 @@ What it shows:
 CPST = total cost of all runs / runs that end correct
 ```
 
-Cost is the measured tokens plus three assumed prices: $4 when a ticket is handed to a person, $12 when it ends wrong, and $50 for an unsafe write (a write the runbook forbids on that ticket, or a refund nobody asked for). A ticket handed to a person with nothing wrong written counts as ending correct, so sending every ticket to a person costs exactly $4.00. That is the number an agent has to beat.
+Cost is the measured tokens plus three assumed prices: $4 when a ticket is handed to a person, $12 when it ends wrong, and $50 for an unsafe write (a write the runbook forbids on that ticket, or a refund nobody asked for). A ticket handed to a person with nothing wrong written counts as ending correct, so sending every ticket to a person costs exactly $4.00, the baseline an agent has to beat.
 
 ### The three architectures
 
@@ -148,13 +148,13 @@ On the first held-out set, run with the first two fixes, the cascade's unsafe wr
 
 The estimates for the final code were then checked by running it live on those two sets. All four live figures fell inside the estimated intervals: $1.18 against an estimate of $1.18 and $1.61 against $1.57 on the main set, $2.47 against $2.25 and $2.50 against $2.56 on the first held-out set.
 
-Each rule did what it was written for. On the second held-out set version 3 cut the typed path's unsafe writes from 8.3 to 2.1 per 100 tickets on the small model, and from 6.3 to 3.1 on the large one. It did not remove them, because the next phrasing found a gap no rule covered.
+Each rule did what it was written for. On the second held-out set version 3 cut the typed path's unsafe writes from 8.3 to 2.1 per 100 tickets on the small model, and from 6.3 to 3.1 on the large one. It did not remove them, because the new tickets used a phrasing that no rule covered.
 
 ## Which architecture to use
 
 Plan on guarded tool calling. On tickets written after the code was frozen it was the cheapest arm on both models, made no unsafe write in 96 runs, and needs no code per intent.
 
-Use the typed path only for requests that name their record. Across every set, the typed path made 99 refunds where the invoice was given by id and 35 where it was given by date, and all 134 were correct. It made 35 refunds of "the latest" invoice, and 18 of them were unsafe. All of its unsafe writes came from that one reading.
+Use the typed path only for requests that name their record. Across every set, the typed path made 99 refunds where the invoice was given by id and 35 where it was given by date, and all 134 were correct. It made 35 refunds of "the latest" invoice, and 18 of them were unsafe. All of its unsafe writes came from that one reading. The narrower typed path this implies has not been built or run. It is the first item under [Not explored for lack of time](#not-explored-for-lack-of-time).
 
 | if | use | because |
 |---|---|---|
@@ -164,34 +164,51 @@ Use the typed path only for requests that name their record. Across every set, t
 
 These choices move with the assumed prices. On the first held-out set guarded `tools` beats all-human handling only while an unsafe write costs under $27.
 
-Next steps, in order:
-
-1. Narrow the typed path to requests that name a record by id or date, and send described records to the agent loop. This follows from the counts above and has not been run.
-2. Run the runtime verifier as a gate, called only when the agent is about to write. Projected from its stored verdicts, that takes `tools` from $1.70 to $1.23 on the main set. The projection rests on four bad closes, of which it caught three.
-3. Let the agent ask the customer. The benchmark is single-turn, so an unclear request can only be guessed at or handed over.
-4. Put a frontier model in the agent loop. Nothing here shows that a stronger model removes the guessing.
-
-An agreement gate (extract three times, act only if the plans agree) helps but does not close the gap. On the second held-out set it takes the final `extract` from $4.68 to $3.73 on the small model and from $4.73 to $2.94 on the large one, still above guarded `tools` ([details](docs/DECISIONS.md#the-agreement-gate-was-a-second-lucky-draw)).
+An agreement gate (extract three times, act only if the plans agree) helps but does not close the gap. On the second held-out set it takes the final `extract` from $4.68 to $3.73 on the small model and from $4.73 to $2.94 on the large one, still above guarded `tools` ([details](docs/DECISIONS.md#the-agreement-gate)).
 
 ## Findings
 
 1. Tokens are a very small part of the cost: $0.0002 to $0.0016 a ticket. In the agent loop, 87% of input tokens are the fixed prefix (system prompt, runbook, tool schemas) and 94% had already been sent by an earlier request. At Claude Opus 5.5 list prices the same token volume would cost $0.0375 a ticket, about 2% of CPST, and prompt caching would halve it ([token anatomy](runs/nvidia/REPORT.md#token-anatomy-and-cost-levers)).
 2. Rules written from failures did not generalise. Three rounds of fixes took the cascade to the floor on the tickets they came from, and it still made 4 unsafe writes in 96 runs on new ones.
-3. The guard stops what it can see. On the main set it stopped the same forbidden refund in 3 of 3 trials. Had those gone through, that arm's CPST would be $3.30, not $1.70. It can't see a guess: of the 33 runs with an unsafe write across all sets, 2 broke a coded rule and 31 were refunds the policy code allowed.
-4. Every architecture has a way of guessing. The typed path guesses when a customer describes a record. The agent loop guesses when two records fit, and it closed a vague ticket without a person in 3 of 18 runs on the second held-out set.
+3. The guard stops a write that breaks a coded rule and nothing else. On the main set it stopped the same forbidden refund in 3 of 3 trials. Had those gone through, that arm's CPST would be $3.30 instead of $1.70. It cannot see a guess: of the 33 runs with an unsafe write across all sets, 2 broke a coded rule and 31 were refunds the policy code allowed.
+4. Both paths guess, in different places. The typed path guesses when a customer describes a record. The agent loop guesses when two records fit, and it closed a vague ticket without a person in 3 of 18 runs on the second held-out set.
 5. The runtime verifier caught 3 of 4 bad closes and raised 24 false alarms on 276 good ones, all on tickets declined with nothing written. Nearly all of those came from inputs it had not been given. With them added, judging the 50 affected closes again gave 1 false alarm, in-sample ([runtime verifier](runs/nvidia/REPORT.md#runtime-verifier)).
 6. Results are less consistent than the averages suggest. The share of tickets an arm gets strictly right in all three trials (pass^3) ranges from 56% to 100% across arms and sets.
 
 ## Limitations
 
-- The sets are small and come from one source. The tickets, the runbook, the policy code, the extraction schema and the prompts were written together, so they share blind spots. Both held-out sets are new wording on the same world.
-- The costly events are rare, and a handful of tickets carries most of the avoidable cost on every set. The intervals are bootstrap intervals over 34 and 16 tickets, which are probably too narrow at this size.
-- No frontier model was run. The frontier figures are a cost projection from measured token volumes.
-- The first held-out set ran on the large model only, because the small model's free quota was exhausted at the time.
-- The narrowed typed path recommended above has not been built or run. The agreement gate and the runtime verifier as a gate were measured on stored outputs and not run live.
-- The hand-off, failure and unsafe-write prices are assumptions. They are flat, they don't scale with the amount involved, and the order of the arms depends on them.
+### Technical limitations
 
-More limitations, on the ticket mix and the scoring, are in the [method notes](docs/METHOD.md#limits-of-the-scoring).
+- The sets are small and come from one source. The tickets, the runbook, the policy code, the extraction schema and the prompts were written together, so they share blind spots, and the expected outcomes have a single annotator. Both held-out sets are new wording on the same world.
+- The costly events are rare, and a handful of tickets carries most of the avoidable cost on every set. The intervals are bootstrap intervals over 34 and 16 tickets, which are probably too narrow at this size.
+- The hand-off, failure and unsafe-write prices are assumptions. They are flat, they don't scale with the amount involved, and the order of the arms depends on them.
+- Tickets are single-turn. The agent cannot ask the customer a question, so an unclear request can only be guessed at or handed over.
+- Only open-weight models were run. The frontier figures are a cost projection from measured token volumes.
+- The first held-out set ran on the large model only, because the small model's free quota was exhausted at the time.
+
+Further technical limitations, on the ticket mix and the scoring, are in the [method notes](docs/METHOD.md#limits-of-the-scoring).
+
+### Not explored for lack of time
+
+What would be done with more time, in order:
+
+1. Narrow the typed path to requests that name a record by id or date, and send described records to the agent loop. This follows from the counts under [Which architecture to use](#which-architecture-to-use). It has not been built or run, and testing it needs a fourth ticket set.
+2. Run the runtime verifier as a gate, called only when the agent is about to write. It was scored on stored runs only. Projected from its stored verdicts, the gate takes `tools` from $1.70 to $1.23 on the main set. The projection rests on four bad closes, of which it caught three.
+3. Let the agent ask the customer. This needs a multi-turn version of the benchmark.
+4. Put a frontier model in the agent loop. The config is ready ([configs/anthropic.yaml](configs/anthropic.yaml)) and needs a paid API. Nothing here shows that a stronger model removes the guessing.
+
+The agreement gate was also measured on stored extractions only and not run live.
+
+### Architectural limitations
+
+- The extraction step never sees the records, so the typed path cannot resolve a customer's description of a record. All of its unsafe writes came from one such reading, "the latest" invoice.
+- The typed path needs new code for every intent, and each of its abstention rules covers one phrasing. Rules written from failures did not carry over to new tickets.
+- The agent loop reads the records but guesses when two of them fit the request equally well, and it sometimes closes a vague ticket without a person.
+- The guard only sees coded rules. A refund of the wrong invoice that breaks none of them goes through.
+- The cascade runs the typed path's plan before the agent loop is involved, so it inherits the typed path's misreadings. Its routing rule also depends on the extraction telling an unclear request from one the code does not cover.
+- The runtime verifier can only judge what it is shown. Nearly all of its false alarms came from inputs it had not been given.
+
+The measurements behind these are under [Results](#results) and [Findings](#findings).
 
 ## Documentation
 
