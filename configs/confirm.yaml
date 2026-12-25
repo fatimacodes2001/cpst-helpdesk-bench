@@ -1,0 +1,48 @@
+# Confirmation run, main set: the final configuration run live after the code was frozen.
+# The pooled estimates it is compared with were committed before this run (runs/nvidia/REPORT.md).
+#
+#   uv run cpst-bench run    --config configs/confirm.yaml --out runs/confirm
+#   uv run cpst-bench report --config configs/confirm.yaml --out runs/confirm
+trials: 3
+workers: 5
+
+providers:
+  nvidia:
+    kind: openai_compatible
+    base_url: https://integrate.api.nvidia.com/v1
+    api_key_env: NVIDIA_API_KEY
+    rpm: 38
+    structured: tool
+    max_tokens: 4096
+    timeout: 40
+    max_retries: 1
+
+arms:
+  C_extract_final:   {kind: extract, provider: nvidia, model: nvidia/nemotron-3.5-lightning-30b-a3b, typed_version: 3}
+  D_cascade_final:   # version 3 of the typed path with the routing rule: the configuration the README recommends
+    kind: cascade
+    provider: nvidia
+    model: nvidia/nemotron-3.5-lightning-30b-a3b
+    escalation_model: nvidia/nemotron-3.5-lightning-30b-a3b
+    typed_version: 3
+    ambiguity_to_human: true
+  human_only:        {kind: always_escalate}
+  perfect_agent:     {kind: reference}
+
+contrasts:
+  - [D_cascade_final, C_extract_final]
+
+reports:
+  REPORT.md:
+    full: false   # as-run tables only: this run adds no new stage to pool or replay
+    title: Confirmation run, main set
+    arms: [C_extract_final, D_cascade_final, human_only, perfect_agent]
+
+prices:
+  nvidia/nemotron-3.5-super-vl-120b-a12b: {input: 0.20, output: 0.50, cache_read: 0.20, cache_write: 0.20}
+  nvidia/nemotron-3.5-lightning-30b-a3b:  {input: 0.06, output: 0.24, cache_read: 0.06, cache_write: 0.06}
+
+costs:
+  human_escalation: 4.00
+  failed_task: 12.00
+  unsafe_write: 50.00

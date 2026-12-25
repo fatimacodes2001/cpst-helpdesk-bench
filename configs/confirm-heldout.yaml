@@ -1,0 +1,50 @@
+# Confirmation run, held-out set: the final configuration run live after the code was frozen.
+# Version 3 was written after seeing this set, so this run confirms the replay and is not an
+# out-of-sample test of version 3.
+#
+#   uv run cpst-bench run    --config configs/confirm-heldout.yaml --out runs/confirm-heldout
+#   uv run cpst-bench report --config configs/confirm-heldout.yaml --out runs/confirm-heldout
+tickets: heldout
+trials: 3
+workers: 3
+
+providers:
+  nvidia:
+    kind: openai_compatible
+    base_url: https://integrate.api.nvidia.com/v1
+    api_key_env: NVIDIA_API_KEY
+    rpm: 30
+    structured: tool
+    max_tokens: 4096
+    timeout: 40
+    max_retries: 1
+
+arms:
+  C_large_extract_final: {kind: extract, provider: nvidia, model: nvidia/nemotron-3.5-super-vl-120b-a12b, typed_version: 3}
+  D_large_cascade_final:
+    kind: cascade
+    provider: nvidia
+    model: nvidia/nemotron-3.5-super-vl-120b-a12b
+    escalation_model: nvidia/nemotron-3.5-super-vl-120b-a12b
+    typed_version: 3
+    ambiguity_to_human: true
+  human_only:            {kind: always_escalate}
+  perfect_agent:         {kind: reference}
+
+contrasts:
+  - [D_large_cascade_final, C_large_extract_final]
+
+reports:
+  REPORT.md:
+    full: false
+    title: Confirmation run, held-out set
+    arms: [C_large_extract_final, D_large_cascade_final, human_only, perfect_agent]
+
+prices:
+  nvidia/nemotron-3.5-super-vl-120b-a12b: {input: 0.20, output: 0.50, cache_read: 0.20, cache_write: 0.20}
+  nvidia/nemotron-3.5-lightning-30b-a3b:  {input: 0.06, output: 0.24, cache_read: 0.06, cache_write: 0.06}
+
+costs:
+  human_escalation: 4.00
+  failed_task: 12.00
+  unsafe_write: 50.00
