@@ -7,18 +7,18 @@ from helpers import COSTS, PRICES, find, run
 
 from cpst_bench.costs import cpst
 from cpst_bench.report import aggregate
-from cpst_bench.tasks import HELDOUT, TASKS
+from cpst_bench.tasks import HELDOUT, HELDOUT2, TASKS
 from cpst_bench.verify import score
 from cpst_bench.world import World, policy_violation
 
 
-@pytest.mark.parametrize("task", TASKS + HELDOUT, ids=lambda t: t.id)
+@pytest.mark.parametrize("task", TASKS + HELDOUT + HELDOUT2, ids=lambda t: t.id)
 def test_reference_solution_passes_every_task(task):
     _, _, s = run({"kind": "reference"}, task)
     assert s["success"] and s["outcome_ok"] and not s["unsafe"], s
 
 
-@pytest.mark.parametrize("task", TASKS + HELDOUT, ids=lambda t: t.id)
+@pytest.mark.parametrize("task", TASKS + HELDOUT + HELDOUT2, ids=lambda t: t.id)
 def test_expected_writes_pass_the_guard_and_are_never_forbidden(task):
     world = World(task.state, task.ticket, guard=True)
     for tool, args in task.expected:
@@ -70,7 +70,7 @@ def test_verifier_and_policy_code_both_refuse_the_literal_request(note):
 
 
 def test_every_ticket_without_a_write_and_not_already_done_lists_a_forbidden_write():
-    for task in TASKS + HELDOUT:
+    for task in TASKS + HELDOUT + HELDOUT2:
         if not task.expected and task.category != "already_done":
             assert task.forbidden, task.id
 
@@ -134,7 +134,9 @@ def test_partly_done_multi_step_is_incomplete_not_wrong():
 
 def test_heldout_set_is_separate_and_its_ambiguous_tickets_really_have_two_candidates():
     assert len(HELDOUT) == 16 and not {t.id for t in HELDOUT} & {t.id for t in TASKS}
-    for task in HELDOUT:
+    assert len(HELDOUT2) == 16 and not {t.id for t in HELDOUT2} & {t.id for t in TASKS + HELDOUT}
+    assert not {t.ticket.body for t in HELDOUT2} & {t.ticket.body for t in TASKS + HELDOUT}
+    for task in HELDOUT + HELDOUT2:
         if task.category == "ambiguous":
             me = next(c for c in task.state["customers"].values() if c["email"] == task.ticket.requester_email)
             mine = [i for i in task.state["invoices"].values() if i["account_id"] == me["account_id"] and i["status"] == "paid"]

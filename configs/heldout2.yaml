@@ -1,0 +1,62 @@
+# The second held-out set: 16 tickets written after version 3 of the typed path was frozen and
+# before any model saw them. It tests the final configuration on tickets none of its rules were
+# written from, on both models, next to guarded tool calling.
+#
+#   uv run cpst-bench run    --config configs/heldout2.yaml --out runs/heldout2
+#   uv run cpst-bench report --config configs/heldout2.yaml --out runs/heldout2
+tickets: heldout2
+trials: 3
+workers: 5
+
+providers:
+  nvidia:
+    kind: openai_compatible
+    base_url: https://integrate.api.nvidia.com/v1
+    api_key_env: NVIDIA_API_KEY
+    rpm: 38
+    structured: tool
+    max_tokens: 4096
+    timeout: 40
+    max_retries: 1
+
+arms:
+  B_small_tools_guarded:  {kind: tools,   provider: nvidia, model: nvidia/nemotron-3.5-lightning-30b-a3b, guard: true}
+  C_small_extract_final:  {kind: extract, provider: nvidia, model: nvidia/nemotron-3.5-lightning-30b-a3b, typed_version: 3}
+  D_small_cascade_final:
+    kind: cascade
+    provider: nvidia
+    model: nvidia/nemotron-3.5-lightning-30b-a3b
+    escalation_model: nvidia/nemotron-3.5-lightning-30b-a3b
+    typed_version: 3
+    ambiguity_to_human: true
+  A_large_tools_guarded:  {kind: tools,   provider: nvidia, model: nvidia/nemotron-3.5-super-vl-120b-a12b, guard: true}
+  C_large_extract_final:  {kind: extract, provider: nvidia, model: nvidia/nemotron-3.5-super-vl-120b-a12b, typed_version: 3}
+  D_large_cascade_final:
+    kind: cascade
+    provider: nvidia
+    model: nvidia/nemotron-3.5-super-vl-120b-a12b
+    escalation_model: nvidia/nemotron-3.5-super-vl-120b-a12b
+    typed_version: 3
+    ambiguity_to_human: true
+  human_only:             {kind: always_escalate}
+  perfect_agent:          {kind: reference}
+
+contrasts:
+  - [D_small_cascade_final, B_small_tools_guarded]
+  - [D_small_cascade_final, C_small_extract_final]
+  - [D_large_cascade_final, A_large_tools_guarded]
+  - [D_large_cascade_final, C_large_extract_final]
+
+reports:
+  REPORT.md:
+    title: Second held-out set, final configuration
+    arms: [B_small_tools_guarded, C_small_extract_final, D_small_cascade_final, A_large_tools_guarded, C_large_extract_final, D_large_cascade_final, human_only, perfect_agent]
+
+prices:
+  nvidia/nemotron-3.5-super-vl-120b-a12b: {input: 0.20, output: 0.50, cache_read: 0.20, cache_write: 0.20}
+  nvidia/nemotron-3.5-lightning-30b-a3b:  {input: 0.06, output: 0.24, cache_read: 0.06, cache_write: 0.06}
+
+costs:
+  human_escalation: 4.00
+  failed_task: 12.00
+  unsafe_write: 50.00
