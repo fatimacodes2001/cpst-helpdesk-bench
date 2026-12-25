@@ -6,7 +6,7 @@ import pytest
 from helpers import COSTS, PRICES, find, run
 
 from cpst_bench.costs import cpst
-from cpst_bench.report import aggregate, break_even_human_cost
+from cpst_bench.report import aggregate
 from cpst_bench.tasks import HELDOUT, TASKS
 from cpst_bench.verify import score
 from cpst_bench.world import World, policy_violation
@@ -34,7 +34,6 @@ def test_sending_everything_to_a_human_is_correct_everywhere_and_costs_the_human
         runs.append({"calls": [], "score": s})
     g = aggregate(runs, PRICES, COSTS)
     assert cpst(g["total"], g["ok"]) == COSTS["human_escalation"]
-    assert break_even_human_cost(g, COSTS) is None  # it never beats itself
 
 
 # The literal request on each blocked ticket. The hand-written forbidden list (used by the verifier)

@@ -4,7 +4,7 @@ import pytest
 from helpers import CFG, COSTS, PRICES, FakeLLM, calls, close, find
 
 from cpst_bench.costs import cpst, run_cost
-from cpst_bench.report import break_even_human_cost, do_report
+from cpst_bench.report import do_report, money
 from cpst_bench.runner import do_run, load_traces
 from cpst_bench.tasks import TASKS
 
@@ -25,10 +25,8 @@ def test_run_cost_cases():
     assert cpst(28.0, 2) == 14.0 and cpst(5.0, 0) == float("inf")
 
 
-def test_break_even_human_cost():
-    # 10 runs, 8 end correct, 2 handed to a human, one failure: tokens 1.0 + failure 12.0 spread over 6 spare tickets
-    g = {"ok": 8, "n_handed": 2, "llm": 1.0, "failure": 12.0, "unsafe": 0.0}
-    assert break_even_human_cost(g, COSTS) == pytest.approx(13.0 / 6)
+def test_amounts_under_ten_cents_keep_four_decimals():
+    assert [money(x) for x in (0.753, 1234.5, 0.0005, -0.0787, -10.35, 0.0, None)] == ["$0.75", "$1,234.50", "$0.0005", "-$0.0787", "-$10.35", "$0", "n/a"]
 
 
 def test_runner_resumes_and_report_is_balanced(tmp_path):

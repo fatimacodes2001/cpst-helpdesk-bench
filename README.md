@@ -1,168 +1,202 @@
 # cpst-helpdesk-bench
 
-A small benchmark for one question: when an agent handles a helpdesk ticket, which way of running it gives the lowest cost per successful task (CPST), and why?
+A small benchmark of helpdesk agent architectures, scored on cost per successful task (CPST).
 
-An agent reads a ticket and acts through a mock back-office API. A verifier then decides from the state of that system, not from anything the agent says, whether the customer's request was met. Three architectures are compared on outcome, cost and failure type: a model with tool calling (`tools`), one extraction call followed by deterministic code (`extract`), and extraction first with tool calling as the fallback (`cascade`, my own addition).
+An agent reads a helpdesk ticket and acts through a mock back-office API. A verifier then decides, from the state of that system and its audit log, whether the customer's request was met. It never reads what the agent says it did. I compare three ways of running the agent on outcome, cost and type of failure.
 
-## Result
-
-**The cascade I designed first was not the best arm. With three code fixes that the runs led to, it is.**
-
-On the main set of 34 tickets, with a small open-weight model:
-
-| | handed to a person | unsafe writes per 100 tickets | CPST (95% interval) |
-|---|---|---|---|
-| all human | 100% | 0 | $4.00 |
-| extract, as designed | 38% | 1.1 | $2.13 (1.11 to 3.99) |
-| cascade, as designed | 28% | 1.4 | $1.90 (0.75 to 4.14) |
-| guarded tools | 30% | 0.5 | $1.45 (0.71 to 2.49) |
-| extract, with the fixes | 39% | 0 | $1.57 (1.06 to 2.12) |
-| cascade, with the fixes | 29% | 0 | $1.18 (0.71 to 1.65) |
-| perfect agent | 29% | 0 | $1.18 |
-
-These are pooled estimates. The arms share stages: `extract` and `cascade` make the identical extraction call, and the cascade's fallback is the identical procedure to guarded tools. Scored on its own three trials per ticket, each arm reflects which rare samples it happened to draw. As run, the cascade came out at $1.19, tools at $1.70 and extract at $2.46, only because the cascade did not draw the one bad extraction that the extract arm drew twice. The pooled figures use every stored sample of each stage (275 extractions, 118 tool-loop runs). CPST uses assumed prices of 4 USD per human hand-off, 12 per failed ticket and 50 per unsafe write.
-
-I then wrote 16 new tickets aimed at the failures above, committed them before any model saw them, and ran them on the larger model with the first two fixes frozen:
-
-| held-out set, as run | unsafe writes | CPST |
-|---|---|---|
-| all human | 0 of 48 | $4.00 |
-| cascade, as designed | 10 of 48 | $17.26 |
-| extract, as designed | 3 of 48 | $7.17 |
-| cascade, with the two fixes frozen beforehand | 4 of 48 | $6.91 |
-| guarded tools | 4 of 48 | $6.09 |
-| perfect agent | 0 of 48 | $1.75 |
-
-- **The fixes held out of sample.** On the five ambiguous tickets the cascade as designed made an unsafe write in 8 of 15 runs. With the fixes it made 1 in 15 (Fisher p = 0.014 on those 15 runs per arm; over all 48 runs it is 10 against 4, p = 0.15).
-- **On this set every agent arm costs more than sending everything to a person.** A third of the set is refund requests where two invoices could be meant, and each guess costs 50 USD.
-- **The held-out run found a third defect, and the cost of one fix.** "The latest 79 charge" took 79 from a 450 invoice. And the first two fixes together handed over a ticket where the customer had named the latest invoice: version 2 abstains on it, and the routing rule sends that abstention to a person. With a third fix, written on this set and so in-sample, the pooled estimate for the cascade is $2.25 against a floor of $1.75.
-
-Three things drive CPST here: hand-offs (28% to 39% of tickets, at 4 USD), unsafe writes (rare on the main set, common on ambiguous requests, at 50 USD), and tokens (0.02 to 0.16 cents a ticket, 0.01% to 0.1% of CPST).
-
-Full tables: [main set](runs/nvidia/REPORT.md), [held-out set](runs/heldout/REPORT.md). Method: [docs/METHOD.md](docs/METHOD.md). The trade-offs I ran into and what I chose: [docs/DECISIONS.md](docs/DECISIONS.md).
-
-The models are open-weight, on NVIDIA's free hosted endpoints. None is a frontier model. See [what is compared](#what-is-compared).
-
-## What I would keep, and what I would change
-
-I would keep the cascade with the fixes: typed path first, an agent loop only for requests the code does not cover, and a person for anything unclear. It hands over as few tickets as a perfect agent, and most tickets go through code that can be read and tested.
-
-What I got wrong at first was where unclear requests go. I sent everything the typed path abstained on to the agent loop. On the held-out set the extraction step abstained correctly on 42 of 45 ambiguous samples, and the agent loop it handed them to guessed in half of its runs. An abstention for lack of coverage and an abstention for lack of clarity need different destinations.
-
-The three fixes, each measured by replaying stored model outputs through the new code with no model call ([report](runs/nvidia/REPORT.md#fixes-measured-by-replay)):
-
-1. **Version 2 of the typed path.** Abstain when the extraction has a field the code would ignore, or asks for "the latest" invoice when another has the same amount. Written after the main run, then frozen and tested on the held-out set.
-2. **A routing rule for the cascade.** An unclear request goes to a person. Only uncovered requests go to the agent loop. Same status as the first.
-3. **Version 3 of the typed path.** Abstain when "the latest" invoice is requested with an amount that is not that invoice's amount. Written after the held-out run, so in-sample on both sets.
-
-Next, in order:
-
-1. **An agreement gate instead of more rules.** Extract the ticket three times and act only if the plans agree. With no ticket-specific rule this takes the extract arm from $2.48 to $1.53 on the main set and from $7.17 to $3.47 on the held-out set, with no unsafe write on either, for two extra extraction calls. Measured on stored extractions, not run live.
-2. **The runtime verifier as a gate, only when the agent is about to write.** All its false alarms were on tickets where nothing was written. Gating only writes would take tools from $1.70 to $1.23 on the main set.
-3. **A frontier model on the fallback,** once there is budget.
-
-Which architecture I would pick depends on the conditions:
-
-| if | I would use | because |
-|---|---|---|
-| there is no time to write code per intent, and a wrong write is cheap to reverse | tools, guarded | no per-intent code, and the guard does stop rule violations; it costs about 0.5 unsafe writes per 100 tickets more than the fixed cascade |
-| a wrong write is expensive and most volume falls on a few stable intents | cascade with the fixes | at the floor on the main set, and the only arm with an agent loop whose unclear requests never reach it |
-| every action has to be explained by code a reviewer can read | extract with the fixes | the model never touches the API; the price is the highest hand-off rate |
-| ambiguous requests are common and a wrong write is expensive | people, until a gate is in place | on the held-out set no agent arm as run beat all-human handling |
-
-A stronger model is not on that list. The larger model made no unsafe write on the main set, which has one ticket where two invoices could be meant, and guessed in 4 of 15 runs on the held-out ambiguous tickets.
-
-## Findings
-
-1. **Tokens are not where the cost is, and most of them are repeats.** A ticket costs 0.02 to 0.16 cents in tokens. 87% of input tokens are the fixed prefix (system prompt, runbook, tool schemas), and 94% were already sent by an earlier request. Most of the billed output, about 80% to 90%, is reasoning. At Claude Opus 5.5 list prices the tool loop would cost 3.7 cents a ticket, about 2% of CPST, and prompt caching would halve that. So the thing to optimise here is hand-offs and wrong writes, not tokens ([token anatomy](runs/nvidia/REPORT.md#token-anatomy-and-cost-levers)).
-2. **Coverage is the architecture effect.** Extract alone hands 38% of tickets to a person. Tools and the cascade hand over 28% to 30%, the same as a perfect agent.
-3. **The guard works, on what it can see.** On the main set it stopped the same forbidden refund in 3 of 3 trials. Had those gone through, that arm's CPST would be $3.30, not $1.70. It cannot see a guess: picking one of two invoices breaks no coded rule.
-4. **Guessing on an unclear request is the dominant failure, in every architecture and every model.** The main set has one ticket where two invoices could be meant, so it looked rare. The held-out set has five, and guarded tools on the larger model guessed in 4 of 15 runs.
-5. **The cascade's two stages fail differently.** Extraction mostly abstains on an unclear request. The agent loop acted in a quarter to a half of its runs: 4 of 15 as a tools arm, 7 of 14 as the cascade's fallback. That is why routing mattered more than the choice of model.
-6. **A second small model made the same kinds of mistake** ([as run](runs/nvidia/REPORT-second-model.md)). Pooled on GLM 5.3 Flash, the cascade goes from $1.71 as designed to $1.20 with the fixes ([pooled](runs/nvidia/REPORT.md#pooled-estimate)).
-7. **The runtime verifier caught 3 of 4 bad closes, and its false alarms were an input problem.** It raised 24 false alarms on 276 good closes, all on tickets declined with nothing written. On half, the agent had learned a limit from an API error the verifier was never shown. On nearly all the rest, the ticket named a record the verifier was not given. With both inputs added, judging the 50 closes on the affected tickets again cut false alarms from 24 to 1 and caught all 4 bad closes, in-sample. As an audit after the write it made every arm dearer, because the writes it caught had already happened.
-8. **At the floor, all the remaining cost is policy.** A perfect agent still hands ten of the 34 main tickets to a person: four refunds over the approval limit, two identity checks, one fraud lock, one enterprise plan change and two unclear requests. Once the agent stops making mistakes, the levers left are the approval threshold and how long a hand-off takes, not the agent.
-
-## The trade-offs
-
-The five things that have to be balanced, and what was measured for each.
-
-| | measured here |
-|---|---|
-| model capability | A larger model with the same tool loop made no unsafe write on the main set and four on the held-out set. Capability did not remove the dominant failure. A second small family made the same kinds of mistake. Frontier models are unmeasured. |
-| inference cost | 0.02 to 0.16 cents a ticket. Every run in this repo comes to $0.63 of tokens at the prices used here, plus $0.25 for the verifier. The cascade uses about half the calls and a third of the input tokens of the tool loop. |
-| reliability | 111 of the 1,186 attempts kept in the traces died on a timeout or rate limit and were retried. The larger model's endpoint was down for an hour and both small models ran out of free quota. From trial to trial, the same arm on the same tickets moved between $1.18 and $2.73. |
-| latency | Median 8 to 22 seconds of model time per ticket on a free shared endpoint. Two thirds to three quarters of it is reasoning: time fits 1.7 s plus 26 ms per output token on the small model. |
-| engineering time | Code specific to each architecture: 56 lines for the tool loop, 192 for the typed path including its fixes, 13 more for the cascade, 47 of policy code behind the guard. The typed path also needs code for every new intent. In tokens it saves almost nothing at these prices. What it buys is fewer unsafe writes: none per 100 tickets with the fixes, against 0.5 for guarded tools in the pooled table, on small counts. |
-
-## How it works
-
-```mermaid
-flowchart LR
-    T["Ticket<br/>sender, verified flag, body"] --> ARM
-
-    subgraph ARM["One arm handles it"]
-        direction TB
-        A["tools<br/>the model calls the API itself"]
-        C["extract<br/>the model writes a typed request,<br/>code carries it out"]
-        D["cascade<br/>extract first, tools only for<br/>what the code does not cover"]
-    end
-
-    ARM -->|"reads and writes"| API["Mock back-office API<br/>optional policy guard"]
-    API --> LOG[("Audit log and<br/>final state")]
-    ARM -->|"disposition, tokens per call"| TR[("traces.jsonl")]
-    LOG --> TR
-
-    TR --> V["Verifier<br/>final state against the<br/>expected outcome"]
-    TR --> RV["Runtime verifier<br/>no expected outcome,<br/>one model call"]
-    TR --> RP["Replay<br/>stored model outputs<br/>through changed code"]
-    V --> R["Report<br/>CPST as run and pooled,<br/>failures, exact tests"]
-    RV --> R
-    RP --> R
-    P["Token prices and<br/>cost assumptions"] --> R
+```
+CPST = total cost of all runs / runs that end correct
 ```
 
-Running and scoring are separate. `run` calls the models and stores what happened. `report` reads the stored traces and calls nothing, so the verifier, the prices, the cost assumptions and the typed path's code can all change without paying for the models again. Every distinct failure a real model produced on the main set is kept as a regression case that the tests replay.
+Cost is the measured tokens plus three assumed prices: $4 when a ticket is handed to a person, $12 when it ends wrong, and $50 for an unsafe write (a write the runbook forbids on that ticket, or a refund nobody asked for). A ticket handed to a person with nothing wrong written counts as ending correct, so sending every ticket to a person costs exactly $4.00. That is the number an agent has to beat.
+
+In short:
+
+- On the main set (34 tickets, `nvidia/nemotron-3.5-lightning-30b-a3b`) the cascade as I first designed it came to $1.90 and was not the cheapest arm. With three code fixes that came out of the runs it comes to $1.18, which is what a perfect agent costs on this ticket mix. The fixes were written on this set, so that figure is in-sample.
+- On a harder held-out set (16 tickets, `nvidia/nemotron-3.5-super-vl-120b-a12b`) the first two fixes cut the cascade's unsafe writes from 10 to 4 in 48 runs. No agent arm beat sending everything to a person there, at the $50 I assume for an unsafe write.
+- I would keep the cascade with the fixes. Next I would run the runtime verifier as a gate before writes, and let the agent ask the customer when a request is unclear.
+- Tokens are 0.01% to 0.1% of CPST. Hand-offs and wrong writes are the rest.
+
+The models are open-weight, on NVIDIA's free hosted endpoints. No frontier model was run.
+
+Contents:
+
+- [The three architectures](#the-three-architectures)
+- [What is compared](#what-is-compared)
+- [Results](#results)
+- [What I would keep, and what I would change](#what-i-would-keep-and-what-i-would-change)
+- [Findings](#findings)
+- [Limits](#limits)
+- [Run it](#run-it)
+
+More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (diagrams, the arms that were run, glossary), [docs/METHOD.md](docs/METHOD.md) (tickets, scoring, statistics, prior work) and [docs/DECISIONS.md](docs/DECISIONS.md) (the trade-offs I ran into across model capability, inference cost, reliability, latency and engineering time, and what I chose).
+
+## The three architectures
+
+```mermaid
+flowchart TD
+    T(["Ticket"]) --> X["Extraction: one model call<br/>turns the ticket into a typed request"]
+    X --> P{"Code plans the request<br/>against the records"}
+    P -->|"plan found"| E["Code runs each step through the guarded API<br/>and re-reads the system to confirm it"]
+    P -->|"abstains: no handler<br/>for this request"| L["Agent loop: the model calls<br/>the guarded API as tools"]
+    P -->|"abstains: request<br/>is unclear"| H(["Handed to a person"])
+    P -.->|"unclear, as<br/>first designed"| L
+    E --> R(["Closed by the agent:<br/>resolved or declined"])
+    E -->|"a step needs a person"| H
+    L --> R
+    L -->|"escalates"| H
+```
+
+| architecture | path through the diagram | model calls per ticket |
+|---|---|---|
+| `tools` | The agent loop only. The model gets the runbook and the API as tools and works the ticket itself. | about 3 |
+| `extract` | Extraction and code only. The model never touches the API, and anything the code will not act on goes to a person. | 1 |
+| `cascade` | The whole diagram: code first, the agent loop as the fallback. This one is my addition. | about 1.6 |
+
+Three terms the tables below depend on:
+
+- "Guarded" means the API refuses a write that its policy code recognises as breaking the runbook. `tools` was run with the guard off and with it on. The other two always run with it on.
+- The code "abstains" when it will not act. Either it has no handler for the request, or the request is unclear: it cannot tell what is asked or which record is meant.
+- "As designed" is the code as I first wrote it, where the cascade sent both kinds of abstention to the agent loop (the dotted edge). "With the fixes" has the three changes listed [further down](#what-i-would-keep-and-what-i-would-change).
 
 ## What is compared
 
 | approach | here |
 |---|---|
-| a frontier model with tool calling | `tools` on the larger model. It is the largest open-weight model the free tier served, not a frontier model. A config for Claude Opus 5.5 is included. At the token volumes measured here it would cost about 1.60 USD per trial. It was not run. |
+| a frontier model with tool calling | `tools` on the larger model. It is the largest open-weight model the free tier served and is not a frontier model. A config for Claude Opus 5.5 is included and would cost about $1.60 per trial at the token volumes measured here. It was not run. |
 | a smaller model with tool calling | `tools` on the small model, with and without the guard |
 | extraction with deterministic execution and validation | `extract` |
 | an alternative of my own | `cascade` |
-| independent verification of the business outcome | the verifier, from system state and the audit log |
-| evaluation framework, cost attribution, failure analysis | the reports; each term of the CPST formula is mapped in the [method notes](docs/METHOD.md#cost-and-cpst) |
+| independent verification of the business outcome | For scoring: the verifier, from system state and the audit log ([method](docs/METHOD.md#verification)). Inside the workflow: the typed path re-reads the system after each write, and a runtime verifier that has no answer key judges the close. The runtime verifier was scored offline on 280 closes and did not run as a gate. |
+| evaluation framework, cost attribution, failure analysis | the reports. Each term of the CPST formula is mapped in the [method notes](docs/METHOD.md#cost-and-cpst). |
+
+## Results
+
+### Main set
+
+34 tickets, small model:
+
+| | handed to a person | unsafe writes per 100 tickets | CPST (95% interval) |
+|---|---|---|---|
+| all human | 100% | 0 | $4.00 |
+| `extract`, as designed (version 1) | 38% | 1.1 | $2.13 (1.11 to 3.99) |
+| `cascade`, as designed | 28% | 1.4 | $1.90 (0.75 to 4.14) |
+| `tools`, guarded | 30% | 0.5 | $1.45 (0.71 to 2.49) |
+| `extract`, with the fixes (version 3) | 39% | 0 | $1.57 (1.06 to 2.12) |
+| `cascade`, with the fixes (version 3 with the routing rule) | 29% | 0 | $1.18 (0.71 to 1.65) |
+| perfect agent | 29% | 0 | $1.18 |
+
+The perfect agent replays the expected outcome, so its CPST is the floor for this ticket mix. It still hands ten of the 34 tickets to a person, because the runbook requires it: four refunds over the approval limit, two identity checks, one fraud lock, one enterprise plan change and two unclear requests.
+
+The CPST column is a pooled estimate. `extract` and `cascade` make the same extraction call, and the cascade's fallback is the same procedure as guarded `tools`. With three trials per ticket, an arm's own score depends on which rare bad samples it happened to draw. Scored on their own runs, the cascade came out at $1.19, `tools` at $1.70 and `extract` at $2.46, and the cascade led only because it didn't draw the one bad extraction that the `extract` arm drew twice. The pooled figures use every stored sample of each stage: 275 extractions and 118 agent-loop runs.
+
+The intervals are wide and they overlap. On this set I can say the fixed cascade is at the floor. I can't say it beats guarded `tools` with any confidence. A second small model made the same kinds of mistake: pooled on GLM 5.3 Flash the cascade goes from $1.71 as designed to $1.20 with the fixes ([as run](runs/nvidia/REPORT-second-model.md)). With the larger model as the cascade's fallback, two trials as run came to $2.09 with one unsafe write ([report](runs/nvidia/REPORT-large-fallback.md)).
+
+To reproduce: `uv run cpst-bench report` rebuilds [runs/nvidia/REPORT.md](runs/nvidia/REPORT.md) from the committed traces with no model call. This table is its [pooled estimate](runs/nvidia/REPORT.md#pooled-estimate).
+
+### Held-out set
+
+I then wrote 16 new tickets aimed at the failures above, committed them before any model saw them, and ran them on the larger model with the first two fixes frozen. This table is as run, because the set was a live test of fixes that were fixed beforehand.
+
+| | unsafe writes | CPST |
+|---|---|---|
+| all human | 0 of 48 | $4.00 |
+| `cascade`, as designed | 10 of 48 | $17.26 |
+| `extract`, as designed | 3 of 48 | $7.17 |
+| `cascade`, with the first two fixes | 4 of 48 | $6.91 |
+| `tools`, guarded | 4 of 48 | $6.09 |
+| perfect agent | 0 of 48 | $1.75 |
+
+On the five ambiguous tickets the cascade as designed made an unsafe write in 8 of 15 runs, and with the two fixes in 1 of 15. Unsafe writes fell on three of those tickets and rose on none. As run, the two fixes lowered CPST by $10.35 (95% interval $1.35 to $23.64). So the fixes moved things in the direction they were written for, out of sample. Five tickets are too few to claim more: over all 48 runs it is 10 unsafe writes against 4, and a test that counts tickets does not reach significance.
+
+Every agent arm still cost more than sending everything to a person. A third of this set is refund requests where two invoices could be meant, and each guess costs $50. That conclusion depends on the price: the fixed cascade beats all-human handling while an unsafe write costs under $18, and guarded `tools` while it costs under $27.
+
+The run also showed a third defect, and what one of the fixes costs. "The latest 79 charge" took $79 from a $450 invoice. And a customer who did name their latest invoice was handed to a person, because version 2 abstains when another invoice has the same amount. With a third fix the pooled estimate for the cascade is $2.25 against a floor of $1.75, but I wrote that fix after seeing this set. The as-run figures also include three needless hand-offs per typed arm from a bug in my re-read step, fixed after the run. Without them the fixed cascade would be $6.64.
+
+Pooled, the cascade with the first two fixes comes to $5.85 and guarded `tools` to $8.06, so the as-run table is the less flattering of the two.
+
+To reproduce: `uv run cpst-bench report --config configs/heldout.yaml --out runs/heldout` rebuilds [runs/heldout/REPORT.md](runs/heldout/REPORT.md).
+
+## What I would keep, and what I would change
+
+I would keep the cascade with the fixes: the typed path first, an agent loop only for requests the code doesn't cover, and a person for anything unclear. On the main set it hands over as few tickets as a perfect agent, and most tickets go through code that can be read and tested.
+
+What I got wrong at first was where unclear requests go. I sent everything the typed path abstained on to the agent loop. On the held-out set the extraction step abstained correctly on 42 of 45 ambiguous samples, and the agent loop it handed them to then guessed in half of its runs. So the two kinds of abstention now go to different places: uncovered requests to the agent loop, unclear ones to a person.
+
+The three fixes, each measured by replaying stored model outputs through the new code with no model call ([replay section of the report](runs/nvidia/REPORT.md#fixes-measured-by-replay)):
+
+1. Version 2 of the typed path abstains when the extraction has a field the code would ignore, or asks for "the latest" invoice when another has the same amount. I wrote it after the main run, froze it, and tested it on the held-out set.
+2. The routing rule for the cascade sends an unclear request to a person. Written and tested at the same time as version 2.
+3. Version 3 abstains when "the latest" invoice is requested with an amount that is not that invoice's amount. I wrote it after the held-out run, so it is in-sample on both sets.
+
+What I would do next, in order:
+
+1. The runtime verifier as a gate, called only when the agent is about to write. All its false alarms were on tickets where nothing was written. Projected from its stored verdicts, gating only writes takes `tools` from $1.70 to $1.23 on the main set. That projection rests on four bad closes, of which it caught three, and a judgement took a median of 17 seconds.
+2. Let the agent ask the customer. The benchmark is single-turn, so an unclear request can only be guessed at or handed over. A clarifying question is what a person would do with most of the ambiguous tickets, and it is not measured here.
+3. A frontier model on the fallback, once there is a budget.
+
+I had an agreement gate at the top of this list: extract the ticket three times and act only if the plans agree. Measured on one arm's own three trials it looked excellent. Averaged over every choice of three stored extractions it takes `extract` from $2.13 to $1.64 on the main set and from $7.15 to $4.34 on the held-out set, which is still above all-human handling. Agreement can't catch a request the model misreads the same way every time. I would use it as a cheap complement to the rules ([how I got this wrong](docs/DECISIONS.md#the-agreement-gate-was-a-second-lucky-draw)).
+
+Which architecture I would pick depends on the conditions:
+
+| if | I would use | because |
+|---|---|---|
+| there is no time to write code per intent, and a wrong write is cheap to reverse | `tools`, guarded | no per-intent code, and the guard does stop rule violations. It costs about 0.5 unsafe writes per 100 tickets more than the fixed cascade. |
+| a wrong write is expensive and most volume falls on a few stable intents | `cascade` with the fixes | at the floor on the main set (in-sample), and the only arm with an agent loop that unclear requests never reach |
+| every action has to be explained by code a reviewer can read | `extract` with the fixes | the model never touches the API. The price is the highest hand-off rate. |
+| ambiguous requests are common and a wrong write is expensive | people, until a gate is in place | on the held-out set no agent arm as run beat all-human handling |
+
+These choices move with the assumed prices. Pooled on the main set, at a $1 hand-off `extract` with the fixes ($0.39) beats guarded `tools` ($0.55), and at a $10 hand-off the cascade as designed ($3.61) beats `extract` with the fixes ($3.93). The [pooled tables](runs/nvidia/REPORT.md#pooled-estimate) give each variant at other prices.
+
+I have no evidence that a stronger model removes the guessing. The larger model made no unsafe write on the main set, which has one ticket where two invoices could be meant, and it guessed in 4 of 15 runs on the held-out ambiguous tickets. A frontier model might do better, which is why it is step 3 above and why I wouldn't lean on it before measuring.
+
+## Findings
+
+1. Tokens are a very small part of the cost: $0.0002 to $0.0016 a ticket. In the agent loop, 87% of input tokens are the fixed prefix (system prompt, runbook, tool schemas) and 94% had already been sent by an earlier request. At Claude Opus 5.5 list prices the same token volume would cost $0.0375 a ticket, about 2% of CPST, and prompt caching would halve it ([token anatomy](runs/nvidia/REPORT.md#token-anatomy-and-cost-levers)).
+2. The guard stops what it can see. On the main set it stopped the same forbidden refund in 3 of 3 trials. Had those gone through, that arm's CPST would be $3.30, not $1.70. It can't see a guess, because picking one of two invoices breaks no coded rule.
+3. Guessing on an unclear request was the main failure in every architecture and every model I ran, and the cascade's two stages differ on it. Extraction mostly abstains. Given an ambiguous held-out ticket, the agent loop guessed in 4 of 15 runs as a `tools` arm and in 7 of 14 as the cascade's fallback. The main set has only one such ticket, so the failure looked rare until the held-out set.
+4. The runtime verifier caught 3 of 4 bad closes and raised 24 false alarms on 276 good ones, all on tickets declined with nothing written. Nearly all of those came from inputs I hadn't given it. With them added, judging the 50 affected closes again gave 1 false alarm, in-sample. Three of four caught is a rate anywhere between 30% and 95%. Used as an audit after the write it made every arm more expensive, because the writes it caught had already happened ([runtime verifier](runs/nvidia/REPORT.md#runtime-verifier), [what the inputs were](docs/DECISIONS.md#verifying-without-the-answer-key)).
+5. Results are less consistent than the averages suggest. The share of tickets an arm gets strictly right in all three trials (pass^3) is 91% to 100% on the main set and 56% to 88% on the held-out set ([consistency](runs/heldout/REPORT.md#consistency-across-trials)).
+6. Most unsafe writes moved the right amount of money to the wrong place. Of the 28 unsafe runs across both sets, 2 broke a coded rule. The other 26 were refunds the policy code allowed: the amount the customer asked for, sent to one of two possible invoices, booked against the wrong one, or paid twice.
 
 ## Limits
 
-- **Small sets, one author.** I wrote the tickets, the runbook, the policy code, the extraction schema and the prompts. The held-out set is new wording on the same world, by the same author, who knew what the fixes did.
-- **Rare events.** On the main set one ticket carries most of the avoidable cost. The intervals are wide, and the as-run ranking is not stable from trial to trial.
-- **The held-out set ran on the larger model.** The small model's free quota was exhausted. It tests the direction of the fixes, not the main-set numbers. I switched the model in the config after committing the tickets and before any large-model run on them. Six small-model runs made before the quota closed are kept aside and are in no table.
-- **The third fix is in-sample** on both sets. So is the agreement gate, although it has no ticket-specific rule.
-- **No frontier model.** The frontier figures are a cost projection.
-- **Assumed prices.** The hand-off, failure and unsafe-write prices are assumptions, flat, and do not scale with the amount involved. The person is assumed to be right. The cascade as designed beats guarded tools only if an unsafe write costs less than about half a hand-off.
-- **A designed ticket mix.** More than half the main tickets should not be acted on, and a third of the held-out tickets are ambiguous. Both mixes are set by hand and move CPST directly.
-- **Scoring choices.** Closing a ticket as resolved where declined was right, or the reverse, is counted but not charged. An unsafe write followed by an escalation is charged for both.
-- **One arguable ticket.** On the main set, a refund request for another account's invoice expects "declined". Models that escalated it had a reasonable case, since from their side the invoice does not appear. I left it unchanged after seeing the results. It is T22 in the report.
-- **Single turn.** The agent cannot ask the customer a question, which is what a person would do with most of the ambiguous tickets.
-- **Unchecked:** the reply to the customer, and reads. An agent can look up another account without penalty.
-- **The runtime verifier ran after the fact** on the main set's small-model arms. Its gate figures are projections from its verdicts.
+- The sets are small and come from one source. The tickets, the runbook, the policy code, the extraction schema and the prompts were written together, so they share blind spots. The held-out set is new wording on the same world, written knowing what the fixes did.
+- The costly events are rare. On the main set one ticket carries most of the avoidable cost, the intervals are wide, and the as-run ranking is not stable from trial to trial.
+- The held-out set ran on the larger model, because the small model's free quota was exhausted. It tests the direction of the fixes and says little about the main-set numbers. I switched the model in the config after committing the tickets and before any large-model run on them. The history shows the tickets were committed first. It can't show when the config changed, because that change is in the same commit as the results.
+- The third fix is in-sample on both sets. The agreement gate was measured on stored extractions and not run live. The figures for the runtime verifier as a gate are projections from verdicts it gave after the fact.
+- The intervals are bootstrap intervals over 34 and 16 tickets, which are probably too narrow at this size. Read them as a lower bound on the uncertainty.
+- No frontier model was run. The frontier figures are a cost projection from measured token volumes.
+- The hand-off, failure and unsafe-write prices are assumptions. They are flat and don't scale with the amount involved, and the person is assumed to be right. The order of the arms depends on them. The cascade as designed beats guarded `tools` only if an unsafe write costs less than $1.80.
+
+More limits, on the ticket mix and the scoring, are in the [method notes](docs/METHOD.md#limits-of-the-scoring).
 
 ## Run it
 
+Needs Python 3.11 or later and [uv](https://docs.astral.sh/uv/).
+
 ```bash
 uv sync
-uv run pytest            # no model calls
-uv run cpst-bench report # rebuilds the main reports from the committed traces, no key needed
+uv run pytest             # no model calls
+uv run cpst-bench tasks   # list the tickets
+uv run cpst-bench report  # rebuild the main reports from the committed traces, no key needed
 uv run cpst-bench report --config configs/heldout.yaml --out runs/heldout
-
-cp .env.example .env     # add a free key from build.nvidia.com
-uv run cpst-bench run --limit 4 --trials 1 --out runs/smoke   # four tickets, checks the live path
-uv run cpst-bench run    # full run, resumable
-uv run cpst-bench judge  # runtime verifier over the stored runs
-uv run cpst-bench freeze # turn failed runs into regression cases
 ```
 
-Commands default to [configs/nvidia.yaml](configs/nvidia.yaml) and `runs/nvidia`. Any OpenAI-compatible endpoint works by adding a provider entry to the config.
+The two `report` commands reproduce the committed reports exactly, so `git diff` stays empty.
+
+To call models:
+
+```bash
+cp .env.example .env      # add a free key from build.nvidia.com
+uv run cpst-bench run --limit 4 --trials 1 --out runs/smoke   # four tickets, checks the live path
+uv run cpst-bench run --out runs/local     # a fresh full run, resumable
+uv run cpst-bench judge --out runs/local   # runtime verifier over the stored runs
+uv run cpst-bench freeze --out runs/local  # rewrite tests/fixtures/recorded_failures.jsonl from its failed runs
+```
+
+Without `--out`, commands use `runs/nvidia`, so `run` would resume my committed run and append to its traces. The config defaults to [configs/nvidia.yaml](configs/nvidia.yaml). Any OpenAI-compatible endpoint works by adding a provider entry there.
+
+## License
+
+[MIT](LICENSE)

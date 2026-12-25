@@ -31,6 +31,7 @@ def main() -> None:
     parser.add_argument("--workers", type=int, help="parallel requests, overrides the config")
     parser.add_argument("--tickets", help="for `judge`: comma separated ticket ids to judge")
     parser.add_argument("--judgements", default="judgements.jsonl", help="for `judge`: file to write, to re-judge a subset without overwriting")
+    parser.add_argument("--judge-inputs", type=int, choices=[1, 2], default=2, help="for `judge`: version of what the verifier is shown")
     parser.add_argument("--max-usd", type=float, default=30.0, help="stop starting new runs once model spend in this folder passes this")
     args = parser.parse_args()
     load_dotenv()
@@ -52,6 +53,7 @@ def main() -> None:
             arms=args.arms.split(",") if args.arms else None,
             tickets=args.tickets.split(",") if args.tickets else None,
             name=args.judgements,
+            inputs=args.judge_inputs,
         )
         write_reports(cfg, Path(args.out))
     elif args.command == "run":

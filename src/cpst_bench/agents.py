@@ -6,7 +6,8 @@ extract  C:   one LLM call turns the ticket into a typed request, then code
               the result. No LLM touches the API.
 cascade  D:   C first. Tickets C abstains on go to tool calling (on the same
               model or a stronger one), behind a guard that refuses writes the
-              policy code forbids.
+              policy code forbids. With `ambiguity_to_human`, only tickets the
+              code has no handler for go there, and unclear ones go to a person.
 
 Every LLM call appends its token usage to `calls`, tagged with a phase, so
 cost can be attributed per arm and per phase.
@@ -183,20 +184,19 @@ def unaccounted_fields(request: dict) -> set:
     return filled - FIELDS_USED.get(request.get("action"), filled)
 
 
-def plan(world: World, ticket: Ticket, data: dict | None, strict: bool = False, version: int | None = None):
+def plan(world: World, ticket: Ticket, data: dict | None, version: int = 1):
     """Turn the extraction into concrete API calls. Returns (steps, None) or (None, reason to abstain).
 
     A step is (tool, args, blocked_reason). Nothing is written here.
 
     Version 1 executes whatever the extraction says. Each later version abstains in cases an
     earlier one let through, all seen in real model output:
-      2 (strict=True), written after the first full run: a request with a field the code would
+      2, written after the first full run: a request with a field the code would
         ignore ({action: change_plan, plan: pro, seats: 12} silently lost its seats), and a refund
         of "the latest" invoice when another invoice for the same amount exists.
       3, written after the held-out run: a refund of "the latest" invoice with an amount that is
         not that invoice's amount ("the latest 79 charge" took 79 from a 450 invoice).
     """
-    version = version or (2 if strict else 1)
     try:
         return _plan(world, ticket, data, version)
     except (TypeError, ValueError, KeyError, AttributeError):

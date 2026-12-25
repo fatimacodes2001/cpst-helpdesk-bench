@@ -1,12 +1,9 @@
 """The pooled estimate, the exact tests and the token anatomy."""
 
-from types import SimpleNamespace as NS
-
 import pytest
 from helpers import COSTS, PRICES, FakeLLM, close, extraction, find, request, run
 
 from cpst_bench import analysis as an
-from cpst_bench.llm import AnthropicLLM
 from cpst_bench.tasks import ALL_TASKS
 
 CFG_ARMS = {
@@ -60,16 +57,29 @@ def test_pooled_estimate_uses_every_sample_of_a_shared_stage():
     assert rows["guarded tool calling"]["cpst"] == pytest.approx(4 + tokens)
 
 
-def test_agreement_gate_hands_over_only_when_extractions_disagree():
+def test_agreement_gate_averages_over_every_choice_of_extractions():
+    """Two of three stored extractions guess. Which ones an arm drew must not decide the result."""
     task = find("two 29.00 invoices")
-    guess, unclear = extraction(request("refund_invoice", invoice_latest=True)), extraction(unclear=True)
-    runs = [record("extract", task, FakeLLM(guess), 0), record("extract", task, FakeLLM(unclear), 1), record("extract", task, FakeLLM(guess), 2)]
-    gate = an.agreement_gate(runs, ALL_TASKS, PRICES, COSTS)
-    assert gate["disagree"] == [task.id] and gate["unsafe"] == 0 and gate["repeats"] == 3
-    agree = [
-        record("extract", find("owner, in window, under limit"), FakeLLM(extraction(request("refund_invoice", invoice_id="INV-1001"))), k) for k in range(3)
-    ]
-    assert an.agreement_gate(agree, ALL_TASKS, PRICES, COSTS)["disagree"] == []
+    guess = {"requests": [request("refund_invoice", invoice_latest=True)], "unclear": False}
+    samples = {task.id: [(guess, 0.001), ({"requests": [], "unclear": True}, 0.001), (guess, 0.001)]}
+    category = {task.id: task.category}
+    alone = an.agreement_gate(samples, ALL_TASKS, COSTS, category, k=1, rounds=10)
+    pairs = an.agreement_gate(samples, ALL_TASKS, COSTS, category, k=2, rounds=10)
+    triple = an.agreement_gate(samples, ALL_TASKS, COSTS, category, k=3, rounds=10)
+    assert alone["unsafe"] == pytest.approx(2 / 3) and alone["handed"] == pytest.approx(1 / 3)
+    # one pair of three is the two guesses, which agree on the wrong plan; the other two pairs differ and go to a person
+    assert pairs["unsafe"] == pytest.approx(1 / 3) and pairs["wrong"] == {task.id: pytest.approx(1 / 3)}
+    assert triple["unsafe"] == 0 and triple["wrong"] == {} and triple["cpst"] == pytest.approx(4 + 0.003)
+    assert an.agreement_gate(samples, ALL_TASKS, COSTS, category, version=2, k=1, rounds=10)["unsafe"] == 0  # version 2 abstains on the guess
+
+
+def test_pass_k_and_wilson():
+    by_ticket = {"a": [True, True, False], "b": [True, True, True], "c": [True, False]}
+    assert an.pass_k(by_ticket, 1) == pytest.approx((2 / 3 + 1 + 1 / 2) / 3)
+    assert an.pass_k(by_ticket, 2) == pytest.approx((1 / 3 + 1 + 0) / 3)
+    assert an.pass_k(by_ticket, 3) == pytest.approx((0 + 1) / 2) and an.pass_k(by_ticket, 4) is None  # tickets with fewer trials are left out
+    lo, hi = an.wilson(3, 4)
+    assert 0.29 < lo < 0.31 and 0.94 < hi < 0.96 and an.wilson(0, 0) == (0.0, 1.0)
 
 
 def test_token_anatomy_finds_the_fixed_prefix_and_what_is_resent():
@@ -88,22 +98,6 @@ def test_token_anatomy_finds_the_fixed_prefix_and_what_is_resent():
     assert t["calls"] == 2 and 0.85 < t["repeat_share"] < 1.0 and t["static_share"] > 0.8
     costs = an.lever_costs(runs, ALL_TASKS, prefixes, lambda m: {"input": 4.0, "output": 20.0, "cache_read": 0.2})
     assert costs["caching"] < 0.5 * costs["as_run"] and costs["batch"] == pytest.approx(costs["as_run"])  # no extraction call to discount
-
-
-def test_anthropic_request_shape():
-    seen = {}
-
-    def create(**kwargs):
-        seen.update(kwargs)
-        usage = NS(input_tokens=10, output_tokens=5, cache_read_input_tokens=7, cache_creation_input_tokens=0)
-        return NS(content=[NS(type="text", text="{}")], stop_reason="end_turn", usage=usage)
-
-    llm = AnthropicLLM(client=NS(messages=NS(create=create)))
-    _, usage = llm.complete(model="claude-haiku-5-5", system="s", messages=[{"role": "user", "content": "x"}], tools=[{"name": "t"}], schema={"type": "object"})
-    assert seen["cache_control"] == {"type": "ephemeral"} and seen["tools"] == [{"name": "t"}]
-    assert seen["output_config"] == {"format": {"type": "json_schema", "schema": {"type": "object"}}}
-    assert "temperature" not in seen and "tool_choice" not in seen and "thinking" not in seen
-    assert usage["cache_read"] == 7 and usage["input"] == 10
 
 
 def test_pooled_intervals_do_not_depend_on_the_process_hash_seed():

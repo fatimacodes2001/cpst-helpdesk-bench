@@ -1,6 +1,6 @@
 """A verifier that could run in production: it has no expected outcome to compare with.
 
-The oracle in verify.py knows the right answer for every ticket. A deployed system does not. This
+The verifier in verify.py knows the right answer for every ticket. A deployed system does not. This
 module checks a ticket the agent closed on its own, using only what a deployment has: the ticket,
 the runbook, the records as they were, the writes in the audit log and the disposition. It never
 sees the agent's explanation.
@@ -9,7 +9,7 @@ sees the agent's explanation.
   tier 2  one model call: does what was written and how the ticket was closed match the request
           and the runbook? Answer accept or flag.
 
-Because the benchmark also has the oracle, the verifier itself can be scored: how many bad closes
+Because the benchmark also has that answer, this verifier can itself be scored: how many bad closes
 it catches, how many good closes it flags, and what it costs.
 """
 
@@ -97,7 +97,7 @@ def rejected_attempts(task: Task, audit: list[dict]) -> list[str]:
 
 
 def judge_prompt(task: Task, run: dict, inputs: int = 2) -> str:
-    """What the verifier is shown. inputs=1 is the first version, kept so the stored judgements can be reproduced.
+    """What the verifier is shown. inputs=1 is the first version, which the judgements in judgements.jsonl were made with.
 
     Version 2 adds the two things the first version lacked: records the ticket names, and the
     write attempts that were rejected.

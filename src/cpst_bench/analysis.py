@@ -7,11 +7,12 @@ pooled   Arms share stages. `extract` and every `cascade` make the identical ext
          stage, whichever arm produced it, and composes the stages in code.
 
 exact    Exact tests for a difference between two arms, which a bootstrap over tickets cannot give
-         when one arm has no event to resample.
+         when one arm has no event to resample. Also pass^k and Wilson intervals.
 
 anatomy  Where the tokens go, and what the usual cost levers would save.
 
-agree    A retry-style gate for the typed path: act only if repeated extractions agree.
+agree    A retry-style gate for the typed path: act only if repeated extractions agree. Averaged
+         over every choice of three stored extractions of a ticket, for the same reason as pooled.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from __future__ import annotations
 import json
 import random
 from collections import defaultdict
+from itertools import combinations
 from math import comb
 
 from .agents import COVERAGE_REASONS, Outcome, execute, plan, ticket_prompt
@@ -63,6 +65,25 @@ def fisher_two_sided(a_events: int, a_n: int, b_events: int, b_n: int) -> float:
     return min(1.0, sum(p(k) for k in range(lo, hi + 1) if p(k) <= observed * (1 + 1e-9)))
 
 
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """Wilson score interval for k events in n. It behaves better than a normal interval at the small n used here."""
+    if n == 0:
+        return 0.0, 1.0
+    p = k / n
+    centre, half = p + z * z / (2 * n), z * (p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5
+    return max(0.0, (centre - half) / (1 + z * z / n)), min(1.0, (centre + half) / (1 + z * z / n))
+
+
+def pass_k(by_ticket: dict[str, list[bool]], k: int) -> float | None:
+    """pass^k of tau-bench: the chance that k trials of a ticket all succeed, averaged over tickets.
+
+    For a ticket with c successes in n trials that chance is C(c, k) / C(n, k). Tickets with fewer
+    than k trials are left out.
+    """
+    values = [comb(sum(v), k) / comb(len(v), k) for v in by_ticket.values() if len(v) >= k]
+    return sum(values) / len(values) if values else None
+
+
 def sign_test(first_better: int, second_better: int) -> float:
     """Exact two-sided p-value that neither arm is more often the better one, over tickets where they differ."""
     n, k = first_better + second_better, min(first_better, second_better)
@@ -101,7 +122,7 @@ def replay_typed(task, extraction, version: int):
         return None, reason
     out = Outcome()
     execute(world, task.ticket, steps, out)
-    return score(task, world.state, world.audit, out.disposition), None
+    return {**score(task, world.state, world.audit, out.disposition), "disposition": out.disposition}, None
 
 
 def stage_samples(all_runs: list[dict], cfg: dict, tasks: dict, prices: dict, costs: dict, extract_model: str, loop_model: str):
@@ -212,35 +233,50 @@ def pooled_variants(ext: dict, loop: dict, category: dict, rounds: int = 1000) -
 # ---------------------------------------------------------------- agreement gate
 
 
-def agreement_gate(runs: list[dict], tasks: dict, prices: dict, costs: dict) -> dict:
-    """Typed path with a retry-style gate: act only if the stored extractions for a ticket give the same plan.
+def agreement_gate(samples: dict, tasks: dict, costs: dict, category: dict, version: int = 1, k: int = 3, rounds: int = 1000) -> dict:
+    """Typed path behind an agreement gate: extract a ticket k times and act only if every extraction gives the same plan.
 
-    Uses the arm's own trials as the repeated extractions. When they agree, each trial stands as it
-    ran. When they differ, the ticket goes to a person. Every decision pays for all the extractions.
+    `samples[ticket]` holds every stored extraction of that ticket by one model, whichever arm made
+    it, as (extraction, token cost). The result averages over every way of choosing k of them, so it
+    does not depend on which k one arm happened to draw. A ticket whose extractions differ, or agree
+    on abstaining, goes to a person. Every decision pays for k extractions. With k=1 this is the
+    typed path without a gate. The interval resamples tickets.
     """
-    by_task = defaultdict(list)
-    for r in runs:
-        by_task[r["task"]].append(r)
-    total = ok = unsafe = 0.0
-    disagree = []
-    for t, rs in by_task.items():
+    per_ticket, wrong = {}, {}
+    for t, stored in samples.items():
         task = tasks[t]
-        plans = set()
-        for r in rs:
-            steps, reason = plan(World(task.state, task.ticket), task.ticket, r.get("extraction") if isinstance(r.get("extraction"), dict) else None)
-            plans.add(json.dumps(steps, sort_keys=True) if steps is not None else f"abstain: {reason}")
-        tokens = sum(llm_cost(r["calls"], prices) for r in rs)  # every decision pays for all the extractions
-        if len(plans) > 1:
-            disagree.append(t)
-            sc = score(task, task.state, [], "escalated")
-            for _ in rs:
-                p = _parts(sc, tokens, costs)
-                total, ok = total + p["total"], ok + p["ok"]
-        else:
-            for r in rs:
-                p = _parts(r["score"], tokens, costs)
-                total, ok, unsafe = total + p["total"], ok + p["ok"], unsafe + p["unsafe"]
-    return {"cpst": total / ok if ok else float("inf"), "unsafe": int(unsafe), "disagree": sorted(disagree), "repeats": max(len(rs) for rs in by_task.values())}
+        escalated = score(task, task.state, [], "escalated")
+        keyed = []
+        for extraction, tokens in stored:
+            data = extraction if isinstance(extraction, dict) else None
+            steps, _ = plan(World(task.state, task.ticket), task.ticket, data, version=version)
+            sc, _ = replay_typed(task, data, version)
+            keyed.append((json.dumps(steps, sort_keys=True) if steps is not None else None, sc, tokens))
+        parts, agreed_wrong = [], 0
+        choices = list(combinations(keyed, min(k, len(keyed))))
+        for chosen in choices:
+            tokens = sum(c[2] for c in chosen)
+            first = chosen[0]
+            if first[0] is not None and all(c[0] == first[0] for c in chosen):
+                parts.append(_parts(first[1], tokens, costs))
+                agreed_wrong += not first[1]["outcome_ok"]
+            else:
+                parts.append(_parts(escalated, tokens, costs))
+        per_ticket[t] = _mean(parts)
+        if agreed_wrong:
+            wrong[t] = agreed_wrong / len(choices)
+
+    def total(ids: list[str]) -> dict:
+        s = {key: sum(per_ticket[t][key] for t in ids) for key in ("total", "ok", "handed", "unsafe", "failed")}
+        s["cpst"] = s["total"] / s["ok"] if s["ok"] else float("inf")
+        return s
+
+    tickets = sorted(per_ticket)
+    point = total(tickets)
+    rng = random.Random(0)
+    strata = strata_of(tickets, category)
+    lo, hi = interval([total([t for ids in strata for t in rng.choices(ids, k=len(ids))])["cpst"] for _ in range(rounds)])
+    return {**point, "lo": lo, "hi": hi, "n": len(tickets), "extractions": sum(len(v) for v in samples.values()), "wrong": wrong}
 
 
 # ---------------------------------------------------------------- token anatomy

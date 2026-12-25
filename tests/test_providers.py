@@ -72,3 +72,21 @@ def test_router_sends_each_model_to_its_provider():
     router = Router({"p1": a, "p2": b}, {"big": "p1", "small": "p2"})
     router.complete(model="small", system="s", messages=[])
     assert len(b.requests) == 1 and not a.requests
+
+
+def test_anthropic_request_shape():
+    from cpst_bench.llm import AnthropicLLM
+
+    seen = {}
+
+    def create(**kwargs):
+        seen.update(kwargs)
+        usage = NS(input_tokens=10, output_tokens=5, cache_read_input_tokens=7, cache_creation_input_tokens=0)
+        return NS(content=[NS(type="text", text="{}")], stop_reason="end_turn", usage=usage)
+
+    llm = AnthropicLLM(client=NS(messages=NS(create=create)))
+    _, usage = llm.complete(model="claude-haiku-5-5", system="s", messages=[{"role": "user", "content": "x"}], tools=[{"name": "t"}], schema={"type": "object"})
+    assert seen["cache_control"] == {"type": "ephemeral"} and seen["tools"] == [{"name": "t"}]
+    assert seen["output_config"] == {"format": {"type": "json_schema", "schema": {"type": "object"}}}
+    assert "temperature" not in seen and "tool_choice" not in seen and "thinking" not in seen
+    assert usage["cache_read"] == 7 and usage["input"] == 10

@@ -1,6 +1,6 @@
 # The frontier-against-small version of the experiment: Claude Opus 5.5 and Claude Haiku 5.5.
 # NOT RUN. It needs ANTHROPIC_API_KEY in .env. At the token volumes measured on the open-weight
-# models, one trial is about 1.60 USD at the list prices below, almost all of it the Opus arm.
+# models, one trial is about 1.60 USD at the list prices below, about four fifths of it the Opus tools arm.
 # Prompt caching is on for this provider, and the typed path runs with all three fixes.
 #
 #   uv run cpst-bench run --config configs/anthropic.yaml --out runs/anthropic
@@ -25,9 +25,9 @@ arms:
   D_cascade:
     kind: cascade
     model: claude-haiku-5-5              # extraction
-    escalation_model: claude-opus-5-5    # stage 2, for requests the code does not cover
+    escalation_model: claude-opus-5-5    # the agent loop, for requests the code does not cover
     typed_version: 3
-    ambiguity_to_human: true             # an unclear request goes to a person, not to stage 2
+    ambiguity_to_human: true             # an unclear request goes to a person
   human_only:                            # every ticket goes to a person: the number to beat
     kind: always_escalate
   perfect_agent:                         # replays the expected outcome: the floor for this ticket mix
@@ -42,10 +42,8 @@ contrasts:
   - [A_frontier_tools, B_small_tools]             # model
   - [B_small_tools_guarded, B_small_tools]        # guard
   - [C_extract_then_code, B_small_tools_guarded]  # architecture, same model, both guarded
-  - [D_cascade, C_extract_then_code]              # adding the stage-2 fallback
+  - [D_cascade, C_extract_then_code]              # adding the agent-loop fallback
   - [D_cascade, A_frontier_tools]
-  - [A_frontier_tools_guarded, A_frontier_tools]
-  - [D_cascade, A_frontier_tools_guarded]
 
 # Runtime verifier (`cpst-bench judge`): one model call per ticket the agent closed on its own.
 runtime_verifier: {model: claude-opus-5-5}
@@ -56,7 +54,7 @@ prices:
   claude-haiku-5-5: {input: 0.10, output: 0.50,  cache_read: 0.01, cache_write: 0.125}
 
 # USD. These three are assumptions, not measurements. The report shows how the
-# result moves when each one changes.
+# result moves with the unsafe-write price and with the hand-off price.
 costs:
   human_escalation: 4.00   # a person handles the ticket: about 6 minutes at 40/hour
   failed_task: 12.00       # ticket ends wrong: reopen plus rework

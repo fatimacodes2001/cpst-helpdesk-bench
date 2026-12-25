@@ -2,8 +2,8 @@
 
 The arms speak one format: Anthropic-style messages, tools and content blocks.
 AnthropicLLM passes them through. OpenAICompatLLM translates to and from the
-OpenAI chat-completions format, which Mistral, Groq, Cerebras, OpenRouter and
-others accept, so the provider is a line in the config.
+OpenAI chat-completions format, which NVIDIA's hosted endpoints and most other
+hosts accept, so the provider is a line in the config.
 
 Every call returns (response, usage). The usage dict is what the cost ledger
 reads: model, input, output, cache_read, cache_write, seconds, stop_reason.

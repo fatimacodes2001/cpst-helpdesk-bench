@@ -32,22 +32,10 @@ def aggregate(runs: list[dict], prices: dict, costs: dict) -> dict:
             agg[k] += v
         agg["n"] += 1
         agg["ok"] += s["outcome_ok"]
-        agg["strict"] += s["success"]
         agg["n_handed"] += s["handed"]
         agg["n_unsafe"] += s["unsafe"]
         agg["n_failed"] += (not s["outcome_ok"]) and not s["unsafe"]
     return agg
-
-
-def break_even_human_cost(agg: Counter, costs: dict) -> float | None:
-    """Human cost per ticket above which this arm is cheaper than sending every ticket to a person.
-
-    CPST(H) = (tokens + H*handed + failure + unsafe) / ok, and all-human CPST is H.
-    """
-    spare = agg["ok"] - agg["n_handed"]
-    if spare <= 0:
-        return None
-    return (agg["llm"] + agg["failure"] + agg["unsafe"]) / spare
 
 
 def bootstrap(per_arm: dict, prices: dict, costs: dict, rounds: int = 2000) -> dict:
@@ -84,11 +72,17 @@ def quantile(ordered: list[float], q: float) -> float:
 
 
 def money(x: float | None) -> str:
+    """Two decimals, or four for amounts under 10 cents, which here are token costs and small differences."""
     if x is None or x == float("inf"):
         return "n/a"
     if abs(x) < 0.00005:
         return "$0"
-    return f"${x:,.2f}" if abs(x) >= 1 else f"${x:.4f}"
+    sign, x = ("-" if x < 0 else ""), abs(x)
+    return f"{sign}${x:,.2f}" if x >= 0.1 else f"{sign}${x:.4f}"
+
+
+def plural(n: int, noun: str) -> str:
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
 
 
 def pvalue(p: float) -> str:
@@ -139,6 +133,11 @@ def pooled_section(every: list[dict], cfg: dict, tasks: dict, prices: dict, cost
             f"{sum(len(v) for v in loop.values())} agent-loop samples from {', '.join(sorted(sources['loop']))}, covering {covered} of {len(ext)} tickets."
             + ("" if covered == len(ext) else " With no guarded tool-calling arm on this model, there is no pooled figure for tool calling on its own.")
         )
+        stranded = sorted(t for t in ext if not loop[t] and any(e[v]["typed"] is None and e[v]["coverage"] for e in ext[t] for v in an.VERSIONS))
+        if stranded:
+            L.append(
+                f"On {', '.join(stranded)} an extraction abstains for lack of coverage and no agent-loop run of that ticket is stored. Those abstentions are counted as hand-offs."
+            )
         L += [
             "",
             "| variant | handed to a person per 100 tickets | unsafe writes per 100 | failed per 100 | token cost / ticket | CPST (95% interval) |",
@@ -150,6 +149,19 @@ def pooled_section(every: list[dict], cfg: dict, tasks: dict, prices: dict, cost
                 f"| {r['name']} | {100 * r['handed'] / n:.1f} | {100 * r['unsafe'] / n:.2f} | {100 * r['failed'] / n:.2f} | {money(r['tokens'] / n)} "
                 f"| {money(r['cpst'])} ({money(r['lo'])} to {money(r['hi'])}) |"
             )
+        h, f, u = costs["human_escalation"], costs["failed_task"], costs["unsafe_write"]
+
+        def at(r, h=h, u=u):
+            return money((r["tokens"] + h * r["handed"] + f * r["failed"] + u * r["unsafe"]) / r["ok"]) if r["ok"] else "n/a"
+
+        L += [
+            "",
+            "The same variants when one assumed price changes. The order of the variants depends on both prices.",
+            "",
+            f"| variant | as configured | hand-off = {money(1.0)} | hand-off = {money(10.0)} | unsafe write = {money(10.0)} | unsafe write = {money(200.0)} |",
+            "|---|---|---|---|---|---|",
+        ]
+        L += [f"| {r['name']} | {at(r)} | {at(r, h=1.0)} | {at(r, h=10.0)} | {at(r, u=10.0)} | {at(r, u=200.0)} |" for r in rows]
         by_name = {r["name"]: r for r in rows}
         designed = next((r for r in rows if r["name"].startswith("cascade as designed")), None)
         tools = by_name.get("guarded tool calling")
@@ -234,16 +246,18 @@ def replay_section(all_runs: list[dict], cfg: dict, tasks: dict, prices: dict, c
     L.append("")
     L.append(f"{len(typed)} stored extractions replayed.")
     for v in (2, 3):
-        failures = sum(not r["score"]["success"] for r, _ in changed[v])
+        # what the earlier version does with each one, by replay: an arm that ran a later version live did not do this
+        before = [an.replay_typed(tasks[r["task"]], r["extraction"], v - 1)[0] for r, _ in changed[v]]
+        failures = sum(not sc["success"] for sc in before)
         L.append("")
         L.append(
-            f"Version {v} abstains on {len(changed[v])} that version {v - 1} acted on: {failures} that had failed and {len(changed[v]) - failures} that had been handled correctly."
+            f"Version {v} abstains on {len(changed[v])} that version {v - 1} acts on: {failures} that version {v - 1} gets wrong and {len(changed[v]) - failures} that it handles correctly."
         )
         if changed[v]:
             L.append("")
-        for r, reason in changed[v]:
+        for (r, reason), sc in zip(changed[v], before):
             L.append(
-                f"- {r['arm']} {r['task']} trial {r['trial']}: closed as {r['disposition']} ({r['score']['label'] or 'correct'}). Version {v} abstains: {reason}."
+                f"- {r['arm']} {r['task']} trial {r['trial']}: version {v - 1} closes it as {sc['disposition']} ({sc['label'] or 'correct'}). Version {v} abstains: {reason}."
             )
     extract_arms = [a for a in cfg["arms"] if kinds[a] == "extract" and any(r["arm"] == a for r in typed)]
     if extract_arms:
@@ -304,24 +318,48 @@ def replay_section(all_runs: list[dict], cfg: dict, tasks: dict, prices: dict, c
             L.append(f"| {a} | {cells(groups[True])} | {cells(groups[False])} | " + " | ".join(figures) + " |")
 
     # 3. agreement gate
-    if extract_arms:
+    category = {tid: t.category for tid, t in tasks.items()}
+    models = list(dict.fromkeys(cfg["arms"][r["arm"]]["model"] for r in typed))
+    rows = []
+    for model in models:
+        samples = defaultdict(list)
+        for r in all_runs:
+            spec = cfg["arms"][r["arm"]]
+            if spec["kind"] in ("extract", "cascade") and spec["model"] == model:
+                samples[r["task"]].append((r.get("extraction"), llm_cost([c for c in r["calls"] if c["phase"] == "extract"], prices)))
+        if len(samples) < len({r["task"] for r in all_runs}) / 2:
+            continue  # a handful of runs from an arm that never finished a trial
+        rows += [(model, v, k, an.agreement_gate(samples, tasks, costs, category, version=v, k=k)) for v, ks in ((1, (1, 2, 3, 5)), (3, (1, 3))) for k in ks]
+    if rows:
         L += ["", "### Agreement gate", ""]
         L.append(
             "A retry-style check that needs no rule about invoices: extract the ticket several times and act only if every extraction gives the same plan. "
-            "Otherwise hand the ticket to a person. The arm's own trials stand in for the repeated extractions, and every decision is charged for all of them. Version 1 code throughout."
+            "Otherwise the ticket goes to a person. The figures average over every way of choosing that many of the stored extractions of a ticket, whichever arm made them, "
+            "and each decision is charged for all of its extractions. The interval resamples tickets. No model is called."
         )
         L += [
             "",
-            "| arm | extractions per decision | tickets where they disagree | unsafe writes as run | CPST as run | unsafe writes with the gate | CPST with the gate |",
+            "| extraction model | stored extractions | typed path | extractions per decision | handed to a person per 100 tickets | unsafe writes per 100 | CPST (95% interval) |",
             "|---|---|---|---|---|---|---|",
         ]
-        for a in extract_arms:
-            runs = [r for r in all_runs if r["arm"] == a]
-            g = aggregate(runs, prices, costs)
-            gate = an.agreement_gate(runs, tasks, prices, costs)
+        for model, v, k, g in rows:
             L.append(
-                f"| {a} | {gate['repeats']} | {', '.join(gate['disagree']) or 'none'} | {g['n_unsafe']} | {money(cpst(g['total'], g['ok']))} | {gate['unsafe']} | {money(gate['cpst'])} |"
+                f"| {short(model)} | {g['extractions']} | version {v} | {k}{' (no gate)' if k == 1 else ''} | {100 * g['handed'] / g['n']:.1f} | {100 * g['unsafe'] / g['n']:.2f} "
+                f"| {money(g['cpst'])} ({money(g['lo'])} to {money(g['hi'])}) |"
             )
+        agreed_wrong = [(model, g["wrong"]) for model, v, k, g in rows if v == 1 and k == 3 and g["wrong"]]
+        for model, wrong in agreed_wrong:
+            L.append("")
+            L.append(
+                f"{short(model)}, version 1: tickets where three extractions can agree on a plan that ends wrong, with the share of triples that do: "
+                + ", ".join(f"{t} {share:.0%}" for t, share in sorted(wrong.items()))
+                + "."
+            )
+        if agreed_wrong:
+            L += [
+                "",
+                "Agreement removes a failure that varies from one extraction to the next. It does not remove a misreading the model makes most of the time.",
+            ]
     return L
 
 
@@ -342,7 +380,7 @@ def anatomy_section(cfg: dict, arms: list[str], per_arm: dict, agg: dict, every:
     L.append("")
     L.append(
         "Fixed prefix: "
-        + "; ".join(f"{short(m)} {'extraction' if kind == 'extract' else 'tool loop'} {tokens:,.0f} tokens" for (m, kind), tokens in sorted(prefixes.items()))
+        + "; ".join(f"{short(m)} {'extraction' if kind == 'extract' else 'agent loop'} {tokens:,.0f} tokens" for (m, kind), tokens in sorted(prefixes.items()))
         + "."
     )
     L += [
@@ -376,8 +414,9 @@ def anatomy_section(cfg: dict, arms: list[str], per_arm: dict, agg: dict, every:
         L.append(
             "Projections from the stored token volumes: the calls and their sizes stay as measured and only the billing or one call changes. "
             "Prompt caching bills tokens an earlier request already sent at the cache-read price. "
-            "Attaching the sender's record to the ticket removes the lookup a tool loop opens with. Batch pricing halves the price of extraction calls, which do not need an immediate answer. "
-            "No lever was run. The open-weight prices used here assume no discount for cached input, so caching shows no saving in those rows."
+            "Attaching the sender's record to the ticket removes the lookup an agent loop opens with. Batch pricing halves the price of extraction calls, which do not need an immediate answer. "
+            "No lever was run. The caching figure is a best case: it assumes every repeated token is read from a warm cache and leaves out the higher price of the first write. "
+            "The open-weight prices used here assume no discount for cached input, so caching shows no saving in those rows."
         )
         L += [
             "",
@@ -461,28 +500,31 @@ def rejudged_lines(own_runs: dict, first: list[dict], second: list[dict]) -> lis
         return sum(rv.tier1_flag(row[0]) or row[i]["verdict"] == "flag" for row in rows)
 
     tickets = ", ".join(sorted({r["task"] for r, _, _ in both}))
+    to_accept = sum(x["verdict"] == "flag" and y["verdict"] == "accept" for _, x, y in both)
+    to_flag = sum(x["verdict"] == "accept" and y["verdict"] == "flag" for _, x, y in both)
     return [
         "",
         "### The verifier's inputs",
         "",
-        "Every false alarm in the first judgements was on a ticket the agent had declined without writing anything. On one, the agent had learned a seat limit from an API error that the verifier was never shown. "
-        "On the other, the ticket named an invoice on another account, and the verifier was only shown the sender's records, so it took the invoice not to exist. "
-        "The verifier is now shown rejected write attempts and any record the ticket names. "
-        f"The closes on the affected tickets, and the bad closes, were judged again with those inputs ({tickets}; {len(both)} closes). This was done after seeing the false alarms, so it is in-sample.",
+        "The judgements above were made without two inputs: the write attempts the system rejected, and records a ticket names that are not the sender's. "
+        f"The closes on the tickets with false alarms, and the bad closes, were judged again with both ({tickets}; {len(both)} closes). "
+        "This was done after seeing the false alarms, so it is in-sample.",
         "",
         "| | first inputs | with the two inputs added |",
         "|---|---|---|",
         f"| good closes flagged | {flags(good, 1)} of {len(good)} | {flags(good, 2)} of {len(good)} |",
         f"| bad closes caught | {flags(bad, 1)} of {len(bad)} | {flags(bad, 2)} of {len(bad)} |",
+        "",
+        f"{to_accept} verdicts changed from flag to accept and {to_flag} from accept to flag.",
     ]
 
 
 def verifier_section(per_arm: dict, own_runs: dict, judgements: list[dict], prices: dict, costs: dict) -> list[str]:
-    """Score the runtime verifier against the oracle and show what it does to CPST."""
+    """Score the runtime verifier against the verifier and show what it does to CPST."""
     by_key = {(j["arm"], j["task"], j["trial"]): j for j in judgements}
     L = ["", "## Runtime verifier", ""]
     L.append(
-        "A check that could run in production: no expected outcome, only the ticket, the runbook, the records, the audit log and the disposition. It looks at tickets the agent closed on its own. Tier 1 is the policy code replayed over the audit log (free). Tier 2 adds one model call. Scored against the oracle: a bad close is one that does not end correct."
+        "A check that could run in production: no expected outcome, only the ticket, the runbook, the records, the audit log and the disposition. It looks at tickets the agent closed on its own. Tier 1 is the policy code replayed over the audit log (free). Tier 2 adds one model call. Scored against the verifier: a bad close is one that does not end correct."
     )
     L += [
         "",
@@ -531,6 +573,18 @@ def verifier_section(per_arm: dict, own_runs: dict, judgements: list[dict], pric
         "",
         "Gate before the write: the same verdicts, applied before the writes are committed, so a flagged ticket goes to a human with nothing written. The last column calls the verifier only when the agent is about to write something. Both gate columns are projections from the measured verdicts, not separate runs.",
     ]
+    scored = [(r, by_key[(a, r["task"], r["trial"])]) for a, runs in own_runs.items() for r in runs if (a, r["task"], r["trial"]) in by_key]
+    flagged = [rv.tier1_flag(r) or j["verdict"] == "flag" for r, j in scored]
+    bad_all = [f for (r, _), f in zip(scored, flagged) if not r["score"]["outcome_ok"]]
+    good_all = [f for (r, _), f in zip(scored, flagged) if r["score"]["outcome_ok"]]
+    if bad_all and good_all:
+        (blo, bhi), (glo, ghi) = an.wilson(sum(bad_all), len(bad_all)), an.wilson(sum(good_all), len(good_all))
+        L += [
+            "",
+            f"Over every judged close: {sum(bad_all)} of {len(bad_all)} bad closes caught (Wilson 95% interval {blo:.0%} to {bhi:.0%}) and "
+            f"{sum(good_all)} of {len(good_all)} good closes flagged ({glo:.0%} to {ghi:.0%}). "
+            "The intervals count closes as independent. Closes on the same ticket are not, so the true intervals are wider. The gate columns rest on these few bad closes.",
+        ]
     alarm_tickets = Counter(
         r["task"]
         for a, runs in own_runs.items()
@@ -589,14 +643,14 @@ def do_report(
     trial_ids = sorted({r["trial"] for r in runs})
     floor_arm = next((a for a in arms if cfg["arms"][a]["kind"] == "reference"), None)
 
-    L = [f"# {title}", ""]
+    L = [f"# {title}", "", "Generated by `cpst-bench report` from the traces in this folder. Edit the code or the config, not this file.", ""]
     L.append(
-        f"{len(runs)} runs: {len(arms)} arms on the same {len(common)} ticket and trial pairs ({len(used)} tickets, {len(trial_ids)} trial(s)). "
+        f"{len(runs)} runs: {len(arms)} arms on the same {len(common)} ticket and trial pairs ({len(used)} tickets, {plural(len(trial_ids), 'trial')}). "
         "Outcomes are decided by the verifier from system state and the audit log, not by the agent."
     )
     if errored or dropped:
         L.append(
-            f"Not in the paired tables: {len(errored)} run(s) that hit an API error and {dropped} finished run(s) whose ticket and trial pair is missing in some other arm. "
+            f"Not in the paired tables: {plural(len(errored), 'run')} that hit an API error and {plural(dropped, 'finished run')} whose ticket and trial pair is missing in some other arm. "
             "The last two columns of the first table show each arm on all of its own finished runs, so nothing an arm did is left out."
         )
     L.append(
@@ -650,6 +704,31 @@ def do_report(
                 cells.append(money(cpst(g["total"], g["ok"])))
             L.append(f"| {a} | " + " | ".join(cells) + " |")
 
+        L += [
+            "",
+            "## Consistency across trials",
+            "",
+            "pass^k is the chance that k trials of the same ticket all succeed, averaged over tickets (the reliability measure of tau-bench). "
+            "It falls as k grows for an arm that passes a ticket in one trial and fails it in another. Tickets missing a trial are left out. "
+            "Strict success is the right state and the right disposition. Ends correct also counts a ticket handed to a person with nothing wrong written.",
+            "",
+            "| arm | "
+            + " | ".join(f"strict, pass^{k + 1}" for k in range(len(trial_ids)))
+            + " | "
+            + " | ".join(f"ends correct, pass^{k + 1}" for k in range(len(trial_ids)))
+            + " |",
+            "|---|" + "---|" * (2 * len(trial_ids)),
+        ]
+        for a in arms:
+            cells = []
+            for key in ("success", "outcome_ok"):
+                by_ticket = defaultdict(list)
+                for r in per_arm[a]:
+                    by_ticket[r["task"]].append(bool(r["score"][key]))
+                by_ticket = {t: v for t, v in by_ticket.items() if len(v) == len(trial_ids)}
+                cells += [f"{an.pass_k(by_ticket, k + 1):.0%}" for k in range(len(trial_ids))]
+            L.append(f"| {a} | " + " | ".join(cells) + " |")
+
     if full:
         L += pooled_section(every, cfg, tasks, prices, costs)
 
@@ -661,11 +740,12 @@ def do_report(
             "",
             "Same tickets in both arms. Difference is first minus second; negative means the first is cheaper. "
             "The interval comes from resampling tickets. It cannot contain an event an arm never had, so an arm with zero unsafe writes looks more certain than it is. "
-            "The exact tests do not have that problem: a sign test over the tickets where the two arms differ in cost beyond tokens, and Fisher's test on the counts of unsafe writes.",
+            "The exact tests do not have that problem: a sign test over the tickets where the two arms differ in cost beyond tokens, and Fisher's test on the counts of unsafe writes. "
+            "Fisher's test counts every run as independent. Trials of the same ticket are not, so its p-value overstates the evidence when the unsafe writes sit on a few tickets. The sign test counts tickets.",
             "",
         ]
         L.append(
-            "| first | second | CPST difference (95% CI) | tickets where first costs less, beyond tokens | where second costs less | sign test p | unsafe writes, first and second | Fisher p |"
+            "| first | second | CPST difference (95% CI) | tickets where first costs less, beyond tokens | where second costs less | sign test p | unsafe writes, first and second | Fisher p, runs counted as independent |"
         )
         L.append("|---|---|---|---|---|---|---|---|")
         for a, b in contrasts:
@@ -690,14 +770,59 @@ def do_report(
         "",
         "## Counts behind the CPST",
         "",
-        "| arm | runs | end correct | handed to human | failed tickets charged | unsafe writes | tokens | human | failures | unsafe | total |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "A run that ends wrong is charged and also leaves the denominator of CPST, so CPST rises faster than cost per ticket. Both are given.",
+        "",
+        "| arm | runs | end correct | handed to human | failed tickets charged | unsafe writes | tokens | human | failures | unsafe | total | cost per ticket | CPST |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for a in arms:
         g = agg[a]
         L.append(
-            f"| {a} | {g['n']} | {g['ok']} | {g['n_handed']} | {g['n_failed']} | {g['n_unsafe']} | {money(g['llm'])} | {money(g['human'])} | {money(g['failure'])} | {money(g['unsafe'])} | {money(g['total'])} |"
+            f"| {a} | {g['n']} | {g['ok']} | {g['n_handed']} | {g['n_failed']} | {g['n_unsafe']} | {money(g['llm'])} | {money(g['human'])} | {money(g['failure'])} | {money(g['unsafe'])} | {money(g['total'])} "
+            f"| {money(g['total'] / g['n'])} | {money(cpst(g['total'], g['ok']))} |"
         )
+
+    if common:
+        L += [
+            "",
+            "## Policies that never read the ticket",
+            "",
+            "A check that CPST cannot be won by doing nothing. Each policy closes every ticket the same way and writes nothing, on the same tickets and trials as above.",
+            "",
+            "| policy | ends correct | strict success | CPST |",
+            "|---|---|---|---|",
+        ]
+        for label, disposition in (
+            ("hand everything to a person", "escalated"),
+            ("decline everything", "declined"),
+            ("close everything as resolved", "resolved"),
+        ):
+            blind = [{"calls": [], "score": score(tasks[t], tasks[t].state, [], disposition)} for t, _ in sorted(common)]
+            g = aggregate(blind, prices, costs)
+            L.append(f"| {label} | {g['ok'] / g['n']:.0%} | {sum(r['score']['success'] for r in blind) / g['n']:.0%} | {money(cpst(g['total'], g['ok']))} |")
+        L += [
+            "",
+            "The last two cost the same because closing a ticket as resolved where declined was right, or the reverse, lowers strict success but is not charged.",
+        ]
+
+    measured = [a for a in arms if cfg["arms"][a]["kind"] in LLM_KINDS]
+    if measured:
+        L += [
+            "",
+            "## Measured cost against measured outcome",
+            "",
+            "The same runs with no assumed price. Token cost per strict success is inference cost divided by the success rate, the cost-of-pass of Erol et al. (2025). "
+            "It leaves out what a hand-off or a wrong write costs, which is what CPST adds. These are as-run figures, so the caveat about shared stages applies. "
+            "An arm is dominated when another arm costs no more in tokens, succeeds at least as often, and is better on one of the two.",
+            "",
+            "| arm | token cost / ticket | strict success | token cost per strict success | unsafe writes | dominated by |",
+            "|---|---|---|---|---|---|",
+        ]
+        point = {a: (agg[a]["llm"] / agg[a]["n"], sum(r["score"]["success"] for r in per_arm[a]) / agg[a]["n"]) for a in measured}
+        for a in measured:
+            cost, rate = point[a]
+            better = [b for b in measured if b != a and point[b][0] <= cost and point[b][1] >= rate and point[b] != point[a]]
+            L.append(f"| {a} | {money(cost)} | {rate:.0%} | {money(cost / rate) if rate else 'n/a'} | {agg[a]['n_unsafe']} | {', '.join(better) or 'none'} |")
 
     phases = sorted({c["phase"] for r in runs for c in r["calls"]})
     if phases:
@@ -709,7 +834,7 @@ def do_report(
             "",
             "| arm | "
             + " | ".join(phases)
-            + " | sent to stage 2 | model calls / ticket | median seconds / ticket | p90 seconds / ticket | attempts lost to API errors | token cost of lost attempts | truncated or refused calls |",
+            + " | sent to the agent loop | model calls / ticket | median seconds / ticket | p90 seconds / ticket | attempts lost to API errors | token cost of lost attempts | truncated or refused calls |",
             "|---|" + "---|" * (len(phases) + 7),
         ]
         attempts = attempt_counts(out_dir / "traces.jsonl")
@@ -813,7 +938,7 @@ def do_report(
     ]
     for t in varying:
         L.append(
-            f"| {t} | {tasks[t].category} | {tasks[t].disposition}, {len(tasks[t].expected)} write(s): {tasks[t].note} | {full_marks[t]} | "
+            f"| {t} | {tasks[t].category} | {tasks[t].disposition}, {plural(len(tasks[t].expected), 'write')}: {tasks[t].note} | {full_marks[t]} | "
             + " | ".join(str(x) for x in passes[t])
             + " |"
         )
@@ -835,21 +960,45 @@ def do_report(
             L += verifier_section(per_arm, own_runs, judgements, prices, costs)
             L += rejudged_lines(own_runs, judgements, load_judgements(out_dir / "judgements-inputs-v2.jsonl"))
 
+    L += [
+        "",
+        "## The assumed prices",
+        "",
+        "CPST as run when one assumed price changes and the other two stay as configured. "
+        "An arm that happened to make no unsafe write does not move in the first table, which is another reason to read the pooled estimate."
+        + (" No run here was charged the failed-ticket price." if not any(agg[a]["n_failed"] for a in arms) else ""),
+    ]
+    human_arm = next((a for a in arms if cfg["arms"][a]["kind"] == "always_escalate"), None)
+
+    def cells_for(key: str, grid: list[float], a: str) -> list[str]:
+        return [money(cpst(g["total"], g["ok"])) for v in grid for g in [aggregate(per_arm[a], prices, {**costs, key: v})]]
+
+    def unsafe_break_even(a: str) -> str:
+        """The unsafe-write price below which this arm's CPST is under all-human handling, at the configured hand-off price."""
+        g, h = agg[a], costs["human_escalation"]
+        if a == human_arm or cfg["arms"][a]["kind"] == "reference":
+            return ""
+        slack = h * g["ok"] - g["llm"] - g["human"] - g["failure"]
+        if slack <= 0:
+            return "never"
+        return f"under {money(slack / g['n_unsafe'])}" if g["n_unsafe"] else "at any price"
+
     grid = [0.0, 50.0, 200.0, 1000.0]
-    rows = {a: [money(cpst(g["total"], g["ok"])) for v in grid for g in [aggregate(per_arm[a], prices, {**costs, "unsafe_write": v})]] for a in arms}
-    if not all(len(set(cells)) == 1 for cells in rows.values()):
-        L += [
-            "",
-            "## The price of an unsafe write",
-            "",
-            "CPST as run when the assumed price of an unsafe write changes. An arm that happened to make none does not move, which is another reason to read the pooled estimate. "
-            "The hand-off price scales every arm's CPST almost in proportion, so it does not change the order."
-            + (" No run here was charged the failed-ticket price." if not any(agg[a]["n_failed"] for a in arms) else ""),
-            "",
-            "| arm | " + " | ".join(f"unsafe write = {money(v)}" for v in grid) + " |",
-            "|---|" + "---|" * len(grid),
-        ]
-        L += [f"| {a} | " + " | ".join(cells) + " |" for a, cells in rows.items()]
+    L += [
+        "",
+        "| arm | " + " | ".join(f"unsafe write = {money(v)}" for v in grid) + " | cheaper than all-human handling while an unsafe write costs |",
+        "|---|" + "---|" * (len(grid) + 1),
+    ]
+    L += [f"| {a} | " + " | ".join(cells_for("unsafe_write", grid, a)) + f" | {unsafe_break_even(a)} |" for a in arms]
+    grid = [1.0, 4.0, 10.0]
+    L += [
+        "",
+        "The hand-off price does not scale the arms equally. It sets how much a hand-off weighs against a failure or an unsafe write, so the order of the arms can change with it.",
+        "",
+        "| arm | " + " | ".join(f"hand-off = {money(v)}" for v in grid) + " |",
+        "|---|" + "---|" * len(grid),
+    ]
+    L += [f"| {a} | " + " | ".join(cells_for("human_escalation", grid, a)) + " |" for a in arms]
 
     text = "\n".join(L).rstrip() + "\n"
     (out_dir / name).write_text(text)

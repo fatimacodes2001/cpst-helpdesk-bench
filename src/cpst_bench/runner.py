@@ -152,11 +152,13 @@ def do_judge(
     arms: list[str] | None = None,
     tickets: list[str] | None = None,
     name: str = "judgements.jsonl",
+    inputs: int = 2,
 ) -> None:
     """Run the runtime verifier over stored runs that the agent closed on its own. Resumable.
 
-    `tickets` and `name` let a subset be judged again into a second file, to test a change to
-    what the verifier is shown without overwriting the first judgements.
+    `tickets`, `name` and `inputs` let a subset be judged again into a second file, to test a
+    change to what the verifier is shown without overwriting the first judgements. Each judgement
+    records the version of the inputs it was made with.
     """
     spec = cfg["runtime_verifier"]
     if spec["model"] not in cfg["prices"]:
@@ -183,7 +185,7 @@ def do_judge(
             if fatal or spent[0] >= max_usd:
                 return
         try:
-            result = rv.judge(llm, tasks[r["task"]], r, model=spec["model"], effort=spec.get("effort"))
+            result = rv.judge(llm, tasks[r["task"]], r, model=spec["model"], effort=spec.get("effort"), inputs=inputs)
         except Exception as e:
             counts["errored"] += 1
             if _is_fatal(e):
@@ -191,7 +193,7 @@ def do_judge(
             return
         with lock:
             with path.open("a") as f:
-                f.write(json.dumps({"arm": r["arm"], "task": r["task"], "trial": r["trial"], **result}) + "\n")
+                f.write(json.dumps({"arm": r["arm"], "task": r["task"], "trial": r["trial"], "inputs": inputs, **result}) + "\n")
             spent[0] += llm_cost([result["call"]], cfg["prices"])
             counts["judged"] += 1
 

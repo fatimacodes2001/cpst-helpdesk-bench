@@ -14,3 +14,8 @@ jobs:
       - run: uv sync
       - run: uv run ruff check src tests
       - run: uv run pytest -q
+      - name: Reports rebuild unchanged from the committed traces
+        run: |
+          uv run cpst-bench report > /dev/null
+          uv run cpst-bench report --config configs/heldout.yaml --out runs/heldout > /dev/null
+          git diff --exit-code runs/

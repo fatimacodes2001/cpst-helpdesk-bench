@@ -14,7 +14,8 @@ cost includes the human. So sending every ticket to a person gives 100% and a
 CPST equal to the human cost, which is the number an agent has to beat.
 
 Token cost is measured. The three other prices are assumptions set in the
-config, so the report shows how the result moves when each one changes.
+config. The report shows how the result moves with the unsafe-write price
+and with the hand-off price.
 """
 
 from __future__ import annotations

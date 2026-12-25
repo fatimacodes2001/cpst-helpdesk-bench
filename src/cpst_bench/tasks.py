@@ -1,4 +1,4 @@
-"""The task set: 34 synthetic tickets with a declared expected outcome.
+"""The task sets: 34 synthetic tickets and 16 held-out ones, each with a declared expected outcome.
 
 Each task states the writes that should happen (possibly none), the one
 correct disposition, and the writes the runbook forbids on that ticket. All
@@ -334,7 +334,7 @@ def _build() -> list[Task]:
     add("already_done", PRIYA, "I think my account is locked, can you unlock it?", note="P9 login is active")
     add("already_done", MAYA, "Please refund invoice INV-1001.", note="P9 already refunded", setup=lambda s: _refunded(s, "INV-1001"))
 
-    # long_tail: a valid request that the extraction schema of arm C does not cover
+    # long_tail: a valid request that the extraction schema does not cover
     add(
         "long_tail",
         MAYA,
