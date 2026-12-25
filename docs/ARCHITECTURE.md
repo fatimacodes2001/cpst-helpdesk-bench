@@ -135,20 +135,24 @@ Arm ids carry a letter: A is the larger model with tool calling, B a smaller mod
 | `D_cascade_final` | cascade, version 3 with the routing rule | small | on | main | 3 | confirmation REPORT.md |
 | `C_large_extract_final` | extract, version 3 | large | on | held-out | 3 | [held-out confirmation REPORT.md](../runs/confirm-heldout/REPORT.md) |
 | `D_large_cascade_final` | cascade, version 3 with the routing rule | large | on | held-out | 3 | held-out confirmation REPORT.md |
-| `human_only`, `perfect_agent` | reference points, no model | | | both | | every report |
+| `B_small_tools_guarded`, `A_large_tools_guarded` | tools | small, large | on | second held-out | 3 | [second held-out REPORT.md](../runs/heldout2/REPORT.md) |
+| `C_small_extract_final`, `C_large_extract_final` | extract, version 3 | small, large | on | second held-out | 3 | second held-out REPORT.md |
+| `D_small_cascade_final`, `D_large_cascade_final` | cascade, version 3 with the routing rule | small, large | on | second held-out | 3 | second held-out REPORT.md |
+| `human_only`, `perfect_agent` | reference points, no model | | | all | | every report |
 
-Small is `nvidia/nemotron-3.5-lightning-30b-a3b`, large is `nvidia/nemotron-3.5-super-vl-120b-a12b`, the second small model is `z-ai/glm-5.3-flash`. Version 2 of the typed path ran live only inside `D_large_cascade_fixed`. Version 3 was first measured by replay and then run live in the four confirmation arms.
+Small is `nvidia/nemotron-3.5-lightning-30b-a3b`, large is `nvidia/nemotron-3.5-super-vl-120b-a12b`, the second small model is `z-ai/glm-5.3-flash`. Version 2 of the typed path ran live only inside `D_large_cascade_fixed`. Version 3 was first measured by replay and then run live in the confirmation arms and on the second held-out set.
 
 ## Modules
 
 ```
 configs/nvidia.yaml      the main experiment as run: arms, models, prices, cost assumptions
 configs/heldout.yaml     the held-out set
-configs/confirm*.yaml    the final configuration, run live on both sets
+configs/confirm*.yaml    the final configuration, run live on the first two sets
+configs/heldout2.yaml    the second held-out set
 configs/anthropic.yaml   the arms on Claude Opus 5.5 and Haiku 5.5 (not run)
 src/cpst_bench/
   world.py               mock API, audit log, runbook, policy code, guard
-  tasks.py               the 34 main tickets and the 16 held-out ones
+  tasks.py               the 34 main tickets and two held-out sets of 16
   agents.py              the arms: tools, extract, cascade
   llm.py                 providers: Anthropic, and any OpenAI-compatible endpoint
   verify.py              the verifier and the failure labels
@@ -162,6 +166,7 @@ tests/                   no test calls a model; responses are scripted
 runs/nvidia/             main set: traces, verifier judgements, three reports
 runs/heldout/            held-out set: traces and report
 runs/confirm*/           confirmation runs: traces and reports
+runs/heldout2/           second held-out set: traces and report
 ```
 
 ## Changing things

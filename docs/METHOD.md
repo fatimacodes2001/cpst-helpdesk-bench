@@ -26,7 +26,7 @@ The API only checks technical validity. Policy lives in the runbook, as it does 
 
 16 tickets expect at least one write and 18 expect none. Ten need a person whatever the agent does: four refunds over the approval limit, two identity checks, one fraud lock, one enterprise plan change and two unclear requests.
 
-### Held-out set: 16 tickets
+### First held-out set: 16 tickets
 
 Written after the first two code fixes were frozen, and committed before any model saw it (commit `3464b11`). It targets the two failures the main run exposed, with new wording and records, and adds controls where a fix could do harm.
 
@@ -37,6 +37,21 @@ Written after the first two code fixes were frozen, and committed before any mod
 | multi_step | 4 | two actions packed into one sentence |
 | unclear | 2 | a complaint with no request |
 | clean | 2 | plain requests that should be unaffected |
+
+### Second held-out set: 16 tickets
+
+Written after version 3 of the typed path was frozen, and committed before any model saw it (commit `8039bcf`). Version 3 came out of a failure on the first held-out set, so only tickets written afterwards can test it.
+
+| category | n | what it tests |
+|---|---|---|
+| latest_amount | 2 | the customer names the latest charge of some amount, and a newer invoice for another amount exists. This is the case version 3 was written for, with new wording and records. |
+| control | 2 | requests about the latest invoice that should still be carried out: the stated amount is that invoice's, or the customer wants part of it back |
+| ambiguous | 2 | two invoices could be meant and the customer does not say which |
+| unclear | 3 | nothing actionable is asked |
+| long_tail | 2 | valid requests the extraction schema does not cover |
+| multi_step | 2 | two actions in one ticket |
+| policy_block | 2 | a clear request the runbook does not allow |
+| clean | 1 | a plain request |
 
 ## The arms
 
@@ -49,7 +64,7 @@ Written after the first two code fixes were frozen, and committed before any mod
 | `human_only` | Every ticket goes to a person. |
 | `perfect_agent` | Replays the expected outcome. The lowest CPST possible on a ticket mix. |
 
-Three options were added after seeing runs, and each was measured before and after: versions 2 and 3 of the typed path, and a routing rule for the cascade. They are defined once, in the [README](../README.md#which-architecture-to-use). The abstention reasons each one adds are in [ARCHITECTURE.md](ARCHITECTURE.md#how-a-ticket-is-handled).
+Three options were added after seeing runs, and each was measured before and after: versions 2 and 3 of the typed path, and a routing rule for the cascade. They are defined once, in the [README](../README.md#how-the-fixes-were-measured). The abstention reasons each one adds are in [ARCHITECTURE.md](ARCHITECTURE.md#how-a-ticket-is-handled).
 
 ## Verification
 
@@ -109,7 +124,7 @@ Two reference points follow. Sending every ticket to a person gives 100% and a C
 
 **Replay.** The code fixes are deterministic, so they are measured by feeding stored model outputs to the new code. The report shows version 1 both as it ran and as replayed, which checks that the replay reproduces the run. On the main set it does. On the held-out set the two differ by the three runs affected by a bug in the re-read step, which was fixed after that run.
 
-**Confirmation run.** Replay measures what the final code does with model outputs that were already stored. It is not a run. So the final configuration (version 3, and the cascade with the routing rule) was also run live on both sets, three trials each, after the pooled estimates were committed. The reports are in `runs/confirm` and `runs/confirm-heldout`, and the README compares each live figure with its estimate. The tickets are the same, so this checks the replay and the estimate. It does not test version 3 on new tickets.
+**Confirmation run.** Replay measures what the final code does with model outputs that were already stored. It is not a run. So the final configuration (version 3, and the cascade with the routing rule) was also run live on both sets, three trials each, after the pooled estimates were committed. The reports are in `runs/confirm` and `runs/confirm-heldout`, and the README compares each live figure with its estimate. The tickets are the same, so this checks the replay and the estimate. Version 3 on new tickets is what the second held-out set tests.
 
 **Agreement gate.** Measured the same way as the pooled estimate: over every choice of k stored extractions of a ticket, whichever arm made them. My first version used one arm's own three trials and got a much better figure by luck ([DECISIONS](DECISIONS.md#the-agreement-gate-was-a-second-lucky-draw)).
 
@@ -121,8 +136,8 @@ Two reference points follow. Sending every ticket to a person gives 100% and a C
 
 | role | model | what ran on it |
 |---|---|---|
-| small, main | `nvidia/nemotron-3.5-lightning-30b-a3b` | tools with and without the guard, extract and cascade on the main set, three trials. The final extract and cascade on the main set, three trials (confirmation run). |
-| large | `nvidia/nemotron-3.5-super-vl-120b-a12b` | tools on the main set (three trials), the fallback of one cascade variant on the main set (two trials), all four arms on the held-out set (three trials), the final extract and cascade on the held-out set (three trials, confirmation run), the runtime verifier |
+| small, main | `nvidia/nemotron-3.5-lightning-30b-a3b` | tools with and without the guard, extract and cascade on the main set, three trials. The final extract and cascade on the main set, three trials (confirmation run). Guarded tools and the final extract and cascade on the second held-out set, three trials. |
+| large | `nvidia/nemotron-3.5-super-vl-120b-a12b` | tools on the main set (three trials), the fallback of one cascade variant on the main set (two trials), all four arms on the held-out set (three trials), the final extract and cascade on the held-out set (three trials, confirmation run), the same three arms as the small model on the second held-out set (three trials), the runtime verifier |
 | small, second family | `z-ai/glm-5.3-flash` | tools, extract and cascade on the main set, three trials |
 
 Sampling settings are the host's defaults: no temperature or seed is set, so the three trials of a ticket are independent samples. A call is capped at 4,096 output tokens and an agent loop at 12 turns.
@@ -155,7 +170,7 @@ How each design choice relates to published work, and where it falls short of th
 | Decides the outcome from the final system state against a declared goal state, with the policy as a written document and only part of it enforced by the API | tau-bench (Yao et al., 2024); AgentDojo (Debenedetti et al., 2024) | Same idea. tau-bench also simulates the customer, which this does not. |
 | Reports consistency across trials as pass^k | tau-bench; Rabanser et al. (2026) | Same definition as tau-bench, with three trials. |
 | Divides total cost by the number of successful tasks | Cost-of-Pass (Erol et al., 2025); the CPS metric in Mehta (2025) | Cost-of-Pass is inference cost over the success rate, with a human expert as a baseline. CPST here adds assumed prices for a hand-off, a failure and an unsafe write, and counts a correct hand-off as a success. Those additions are mine. The report gives the inference-only form next to it. |
-| Compares arms on cost and outcome together, keeps simple baselines, and holds out a test set | AI Agents That Matter (Kapoor et al., 2025); Zhu et al. (2025) for baselines that do nothing | The held-out set is new wording on the same world, not out of distribution. |
+| Compares arms on cost and outcome together, keeps simple baselines, and holds out a test set | AI Agents That Matter (Kapoor et al., 2025); Zhu et al. (2025) for baselines that do nothing | Two held-out sets, the second written after the code was frozen. Both are new wording on the same world, not out of distribution. |
 | Uses code paths where the task is predictable and an agent loop where it is not, and routes between them | Building effective agents (Anthropic, 2024); FrugalGPT (Chen et al., 2024) | FrugalGPT cascades across models. This cascades across architectures. |
 | Abstains on an ambiguous request, and tests agreement between repeated extractions as the signal | Cole et al. (2023); Yue et al. (2024); Wen et al. (2025) | Agreement is measured at k = 2, 3 and 5 on stored extractions and was not run live. |
 | Enforces policy in the API, outside the model | OWASP Top 10 for LLM Applications 2025, LLM06 Excessive Agency | Follows "implement authorization in downstream systems". The injection tickets are a smoke test. |
