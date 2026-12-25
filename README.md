@@ -4,7 +4,7 @@ A small benchmark of helpdesk agent architectures, scored on cost per successful
 
 An agent reads a helpdesk ticket and acts through a mock back-office API. A verifier then decides, from the state of that system and its audit log, whether the customer's request was met. It never reads what the agent says it did. Three ways of running the agent are compared on outcome, cost and type of failure.
 
-What it shows:
+Main results:
 
 - The cost of a helpdesk agent is in hand-offs and wrong writes. Tokens are under 0.1% of it.
 - A code-first design looked best on the tickets it was tuned on and lost on new ones. On tickets written after the code was frozen, a guarded tool-calling agent cost $1.70 to $1.91 per successful task with no unsafe write, against $4.00 for all-human handling and $4.91 to $5.85 for the code-first cascade.
@@ -171,7 +171,7 @@ An agreement gate (extract three times, act only if the plans agree) helps but d
 1. Tokens are a very small part of the cost: $0.0002 to $0.0016 a ticket. In the agent loop, 87% of input tokens are the fixed prefix (system prompt, runbook, tool schemas) and 94% had already been sent by an earlier request. At Claude Opus 5.5 list prices the same token volume would cost $0.0375 a ticket, about 2% of CPST, and prompt caching would halve it ([token anatomy](runs/nvidia/REPORT.md#token-anatomy-and-cost-levers)).
 2. Rules written from failures did not generalise. Three rounds of fixes took the cascade to the floor on the tickets they came from, and it still made 4 unsafe writes in 96 runs on new ones.
 3. The guard stops a write that breaks a coded rule and nothing else. On the main set it stopped the same forbidden refund in 3 of 3 trials. Had those gone through, that arm's CPST would be $3.30 instead of $1.70. It cannot see a guess: of the 33 runs with an unsafe write across all sets, 2 broke a coded rule and 31 were refunds the policy code allowed.
-4. Both paths guess, in different places. The typed path guesses when a customer describes a record. The agent loop guesses when two records fit, and it closed a vague ticket without a person in 3 of 18 runs on the second held-out set.
+4. The typed path guesses when a customer describes a record. The agent loop guesses when two records fit, and it closed a vague ticket without a person in 3 of 18 runs on the second held-out set.
 5. The runtime verifier caught 3 of 4 bad closes and raised 24 false alarms on 276 good ones, all on tickets declined with nothing written. Nearly all of those came from inputs it had not been given. With them added, judging the 50 affected closes again gave 1 false alarm, in-sample ([runtime verifier](runs/nvidia/REPORT.md#runtime-verifier)).
 6. Results are less consistent than the averages suggest. The share of tickets an arm gets strictly right in all three trials (pass^3) ranges from 56% to 100% across arms and sets.
 
@@ -190,7 +190,7 @@ Further technical limitations, on the ticket mix and the scoring, are in the [me
 
 ### Not explored for lack of time
 
-What would be done with more time, in order:
+In order of priority:
 
 1. Narrow the typed path to requests that name a record by id or date, and send described records to the agent loop. This follows from the counts under [Which architecture to use](#which-architecture-to-use). It has not been built or run, and testing it needs a fourth ticket set.
 2. Run the runtime verifier as a gate, called only when the agent is about to write. It was scored on stored runs only. Projected from its stored verdicts, the gate takes `tools` from $1.70 to $1.23 on the main set. The projection rests on four bad closes, of which it caught three.
@@ -207,8 +207,6 @@ The agreement gate was also measured on stored extractions only and not run live
 - The guard only sees coded rules. A refund of the wrong invoice that breaks none of them goes through.
 - The cascade runs the typed path's plan before the agent loop is involved, so it inherits the typed path's misreadings. Its routing rule also depends on the extraction telling an unclear request from one the code does not cover.
 - The runtime verifier can only judge what it is shown. Nearly all of its false alarms came from inputs it had not been given.
-
-The measurements behind these are under [Results](#results) and [Findings](#findings).
 
 ## Documentation
 

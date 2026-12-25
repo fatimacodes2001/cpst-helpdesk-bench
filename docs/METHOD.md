@@ -44,7 +44,7 @@ Written after version 3 of the typed path was frozen, and committed before any m
 
 | category | n | what it tests |
 |---|---|---|
-| latest_amount | 2 | the customer names the latest charge of some amount, and a newer invoice for another amount exists. This is the case version 3 was written for, with new wording and records. |
+| latest_amount | 2 | the customer names the latest charge of some amount, and a newer invoice for another amount exists. Version 3 was written for this case. The wording and records are new. |
 | control | 2 | requests about the latest invoice that should still be carried out: the stated amount is that invoice's, or the customer wants part of it back |
 | ambiguous | 2 | two invoices could be meant and the customer does not say which |
 | unclear | 3 | nothing actionable is asked |
@@ -88,7 +88,7 @@ The verifier above needs the expected outcome, which a deployment does not have.
 
 The runtime verifier was scored offline. It did not run inside the workflow. While a ticket is open, a write is checked by the guard and, on the typed path, by the re-read of the system.
 
-The verifier and the policy code are deterministic checks. The runtime verifier is a model judge calibrated against the verifier's labels. Proxy metrics from production are not built, because there is no production.
+The verifier and the policy code are deterministic checks. The runtime verifier is a model judge calibrated against the verifier's labels.
 
 ## Cost and CPST
 
@@ -110,7 +110,7 @@ Term by term, CPST = (Inference + Infra + Eval + Retries + Escalated human) / ve
 | added: failed ticket, unsafe write | $12 and $50, assumed. A wrong result costs more than its tokens. |
 | verified successes | Runs that end correct by the verifier. A ticket handed to a person with nothing wrong written counts, because its cost includes the person ([why](DECISIONS.md#what-successful-means-in-cpst)). |
 
-Two reference points follow. Sending every ticket to a person gives 100% and a CPST equal to the human cost: the number to beat. A perfect agent still pays a person for the tickets that need one: a lower bound.
+Sending every ticket to a person gives 100% and a CPST equal to the human cost, which is the baseline. A perfect agent still pays a person for the tickets that need one, which is the lower bound.
 
 ## Statistics
 
@@ -120,13 +120,13 @@ Each ticket is run up to three times per arm. Each arm is scored on the ticket a
 
 ### Pooled estimate
 
-As-run scores are not enough on their own. A resample cannot contain an event an arm never had, so an arm with zero unsafe writes looks more certain than it is. And the arms share stages: `extract` and every `cascade` make the identical extraction call, and a cascade's fallback is the identical procedure to guarded tool calling. With three trials per ticket, one arm can look good because it did not draw a rare bad sample that the arm next to it drew.
+A resample cannot contain an event an arm never had, so an arm with zero unsafe writes looks more certain than it is. The arms also share stages: `extract` and every `cascade` make the identical extraction call, and a cascade's fallback is the identical procedure to guarded tool calling. With three trials per ticket, one arm can look good because it did not draw a rare bad sample that the arm next to it drew.
 
-The report therefore also estimates each variant from every stored sample of each stage, whichever arm produced it. Every stored extraction is run through the typed path's code. Where the code acts, that outcome counts. Where it abstains, the ticket either goes to a person or takes the average outcome of the stored runs of guarded tool calling on that ticket. The interval resamples tickets, and within each ticket resamples the stored samples of each stage. This is the estimate the README leads with.
+The report therefore also estimates each variant from every stored sample of each stage, whichever arm produced it. Every stored extraction is run through the typed path's code. Where the code acts, that outcome counts. Where it abstains, the ticket either goes to a person or takes the average outcome of the stored runs of guarded tool calling on that ticket. The interval resamples tickets, and within each ticket resamples the stored samples of each stage.
 
 ### Exact tests
 
-Next to each paired difference the report gives a sign test over the tickets where the two arms differ in cost beyond tokens, and Fisher's test on their counts of unsafe writes. Fisher's test counts every run as independent. Trials of the same ticket are not, so its p-value overstates the evidence when the unsafe writes sit on a few tickets. The sign test counts tickets and is the one to trust.
+Next to each paired difference the report gives a sign test over the tickets where the two arms differ in cost beyond tokens, and Fisher's test on their counts of unsafe writes. Fisher's test counts every run as independent. Trials of the same ticket are not, so its p-value overstates the evidence when the unsafe writes sit on a few tickets. The sign test counts tickets and is the better guide.
 
 ### Consistency across trials
 
@@ -168,7 +168,7 @@ The free endpoint has no price. Tokens are priced at what the same models cost e
 
 ## Limits of the scoring
 
-The [README](../README.md#limitations) groups the limitations as technical, not explored for lack of time, and architectural. The items below are further technical limitations, specific to the ticket mix and the scoring.
+The [README](../README.md#limitations) groups the limitations as technical, not explored for lack of time, and architectural. The following are further technical limitations of the ticket mix and the scoring.
 
 - The ticket mix is designed. More than half the main tickets should not be acted on, and a third of the first held-out tickets are ambiguous. Both mixes are set by hand and move CPST directly.
 - The expected outcomes have a single annotator.
