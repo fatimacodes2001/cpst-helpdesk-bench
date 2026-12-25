@@ -18,4 +18,6 @@ jobs:
         run: |
           uv run cpst-bench report > /dev/null
           uv run cpst-bench report --config configs/heldout.yaml --out runs/heldout > /dev/null
+          uv run cpst-bench report --config configs/confirm.yaml --out runs/confirm > /dev/null
+          uv run cpst-bench report --config configs/confirm-heldout.yaml --out runs/confirm-heldout > /dev/null
           git diff --exit-code runs/

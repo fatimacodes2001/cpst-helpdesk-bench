@@ -8,7 +8,7 @@ Assumed prices: human hand-off $4.00, failed ticket $12.00, unsafe write $50.00.
 
 ## CPST per arm, as run
 
-CPST = total cost / tickets that end correct. A ticket handed to a human with nothing wrong written ends correct and pays the human cost, so sending everything to a person gives a CPST equal to the human cost. Each arm is scored here on its own runs. Arms share stages, so read this table together with the pooled estimate below.
+CPST = total cost / tickets that end correct. A ticket handed to a human with nothing wrong written ends correct and pays the human cost, so sending everything to a person gives a CPST equal to the human cost. Each arm is scored here on its own runs.
 
 | arm | correct outcome | closed correctly without a human | handed to human | unsafe writes | model cost / run | CPST (95% CI) | CPST above the floor (95% CI, paired) | all own runs: unsafe writes | all own runs: CPST |
 |---|---|---|---|---|---|---|---|---|---|
@@ -195,7 +195,7 @@ Tickets where some model arm missed at least one trial. The other 25 of 34 ticke
 
 ## The assumed prices
 
-CPST as run when one assumed price changes and the other two stay as configured. An arm that happened to make no unsafe write does not move in the first table, which is another reason to read the pooled estimate.
+CPST as run when one assumed price changes and the other two stay as configured. An arm that happened to make no unsafe write does not move in the first table.
 
 | arm | unsafe write = $0 | unsafe write = $50.00 | unsafe write = $200.00 | unsafe write = $1,000.00 | cheaper than all-human handling while an unsafe write costs |
 |---|---|---|---|---|---|

@@ -131,15 +131,20 @@ Arm ids carry a letter: A is the larger model with tool calling, B a smaller mod
 | `C_large_extract` | extract, version 1 | large | on | held-out | 3 | held-out REPORT.md |
 | `D_large_cascade` | cascade as designed | large | on | held-out | 3 | held-out REPORT.md |
 | `D_large_cascade_fixed` | cascade, version 2 with the routing rule | large | on | held-out | 3 | held-out REPORT.md |
+| `C_extract_final` | extract, version 3 | small | on | main | 3 | [confirmation REPORT.md](../runs/confirm/REPORT.md) |
+| `D_cascade_final` | cascade, version 3 with the routing rule | small | on | main | 3 | confirmation REPORT.md |
+| `C_large_extract_final` | extract, version 3 | large | on | held-out | 3 | [held-out confirmation REPORT.md](../runs/confirm-heldout/REPORT.md) |
+| `D_large_cascade_final` | cascade, version 3 with the routing rule | large | on | held-out | 3 | held-out confirmation REPORT.md |
 | `human_only`, `perfect_agent` | reference points, no model | | | both | | every report |
 
-Small is `nvidia/nemotron-3.5-lightning-30b-a3b`, large is `nvidia/nemotron-3.5-super-vl-120b-a12b`, the second small model is `z-ai/glm-5.3-flash`. Version 2 of the typed path ran live only inside `D_large_cascade_fixed`. Everything else about versions 2 and 3 was measured by replay and has no arm of its own.
+Small is `nvidia/nemotron-3.5-lightning-30b-a3b`, large is `nvidia/nemotron-3.5-super-vl-120b-a12b`, the second small model is `z-ai/glm-5.3-flash`. Version 2 of the typed path ran live only inside `D_large_cascade_fixed`. Version 3 was first measured by replay and then run live in the four confirmation arms.
 
 ## Modules
 
 ```
 configs/nvidia.yaml      the main experiment as run: arms, models, prices, cost assumptions
 configs/heldout.yaml     the held-out set
+configs/confirm*.yaml    the final configuration, run live on both sets
 configs/anthropic.yaml   the arms on Claude Opus 5.5 and Haiku 5.5 (not run)
 src/cpst_bench/
   world.py               mock API, audit log, runbook, policy code, guard
@@ -156,6 +161,7 @@ src/cpst_bench/
 tests/                   no test calls a model; responses are scripted
 runs/nvidia/             main set: traces, verifier judgements, three reports
 runs/heldout/            held-out set: traces and report
+runs/confirm*/           confirmation runs: traces and reports
 ```
 
 ## Changing things

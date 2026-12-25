@@ -660,7 +660,7 @@ def do_report(
     L += ["", "## CPST per arm, as run", ""]
     L.append(
         "CPST = total cost / tickets that end correct. A ticket handed to a human with nothing wrong written ends correct and pays the human cost, so sending everything to a person gives a CPST equal to the human cost. "
-        "Each arm is scored here on its own runs. Arms share stages, so read this table together with the pooled estimate below."
+        "Each arm is scored here on its own runs." + (" Arms share stages, so read this table together with the pooled estimate below." if full else "")
     )
     L.append("")
     L.append(
@@ -965,7 +965,8 @@ def do_report(
         "## The assumed prices",
         "",
         "CPST as run when one assumed price changes and the other two stay as configured. "
-        "An arm that happened to make no unsafe write does not move in the first table, which is another reason to read the pooled estimate."
+        "An arm that happened to make no unsafe write does not move in the first table"
+        + (", which is another reason to read the pooled estimate." if full else ".")
         + (" No run here was charged the failed-ticket price." if not any(agg[a]["n_failed"] for a in arms) else ""),
     ]
     human_arm = next((a for a in arms if cfg["arms"][a]["kind"] == "always_escalate"), None)

@@ -7,7 +7,7 @@ What I ran into while building this, what I chose each time, and what the choice
 | | measured here |
 |---|---|
 | model capability | The larger model in the same agent loop made no unsafe write on the main set and 4 in 48 runs on the held-out set. A second small family made the same kinds of mistake. Frontier models are unmeasured. |
-| inference cost | $0.0002 to $0.0016 a ticket. Every run in this repo comes to $0.63 of tokens at the prices used here, plus $0.25 for the runtime verifier. The cascade uses about half the calls and a third of the input tokens of the agent loop. |
+| inference cost | $0.0002 to $0.0016 a ticket. The main and held-out experiments come to $0.63 of tokens at the prices used here, the confirmation run to $0.09, and the runtime verifier to $0.25. The cascade uses about half the calls and a third of the input tokens of the agent loop. |
 | reliability | 111 of the 1,186 attempts by model arms on the main set died on a timeout or rate limit and were retried. The larger model's endpoint was down for an hour, and both small models ran out of free quota. From trial to trial, the same arm on the same tickets moved between $1.18 and $2.73. Strict success in all three trials of a ticket (pass^3) was 91% to 100% on the main set and 56% to 88% on the held-out set. |
 | latency | Median 8 to 22 seconds of model time per ticket on a free shared endpoint. On the Nemotron models two thirds to three quarters of that scales with output tokens, most of which are reasoning: time fits 1.7 s plus 26 ms per output token on the small model. A runtime-verifier judgement took a median of 17 seconds, which a gate would add to every ticket it checks. |
 | engineering time | Code specific to each architecture: 56 lines for the agent loop, 191 for the typed path with its fixes, 13 more for the cascade, 47 of policy code behind the guard. The typed path needs new code for every intent and saves almost nothing in tokens. What it buys is fewer unsafe writes: none per 100 tickets with the fixes against 0.5 for guarded `tools`, pooled, on small counts. |
@@ -50,7 +50,7 @@ I wrote the first two fixes after reading the failures on the main set, and all 
 
 So I wrote 16 new tickets aimed at the same failures, with new wording and records: five ambiguous refunds, three controls where a fix could wrongly abstain, four requests that pack two actions into one sentence, two unclear requests and two clean ones. I committed and pushed them before any model saw them, then ran four arms: guarded `tools`, `extract`, the cascade as designed, and the cascade with both fixes on.
 
-The plan was to run on the small model. Its quota closed after six runs, so I switched all four arms to the large model. I made that switch after the tickets were committed and before any large-model run on them. Replaying all 144 held-out extractions through the code as it stood at the commit that froze the tickets gives the stored outcome for every one, so the fixes that ran were the frozen ones.
+The plan was to run on the small model. Its quota closed after six runs, so I switched all four arms to the large model. I made that switch after the tickets were committed and before any large-model run on them. Replaying all 144 held-out extractions through the code as it stood at the commit that froze the tickets gives the stored outcome for every one, so the fixes that ran were the frozen ones. The history shows the tickets were committed first. It can't show when the config changed, because that change is in the same commit as the results.
 
 The numbers are in the [README](../README.md#held-out-set). The part that matters for the design: extraction abstained on 42 of 45 ambiguous samples, and the guesses came from the agent loop, in 7 of the 14 runs it was handed. That is direct support for the routing rule.
 
@@ -68,7 +68,7 @@ Reading the failed runs showed mistakes that were in my code and not in the mode
 - On the held-out set, "the latest 79 charge" came back as "latest, amount 79", and my code took $79 from the newest invoice, which was for $450.
 - Also on the held-out set, my re-read after a write looked the sender up by the email in the ticket. After a successful email change that lookup failed, and the ticket was escalated with all its work done. That one is a plain bug in the harness and is fixed for every version.
 
-I could have patched the code and re-run everything. I kept version 1 as measured and put the changes behind flags, so each can be tested beside it. The fixes themselves are listed in the [README](../README.md#what-i-would-keep-and-what-i-would-change).
+I could have patched the code and re-run everything. I kept version 1 as measured and put the changes behind flags, so each can be tested beside it. The fixes themselves are listed in the [README](../README.md#which-architecture-to-use).
 
 All of them are code only, so I measured them by replaying the stored model outputs through the new code. No model call is involved, and any difference in outcome is caused by the code alone. The report shows version 1 both as it ran and as replayed, to check that the replay reproduces the run. On the main set it does. On the held-out set the two differ by the three runs the re-read bug affected. The failing cases are regression tests.
 
@@ -85,6 +85,16 @@ The same gate, run on the extractions of the two cascade arms, which make the id
 The report now averages over every choice of three stored extractions of a ticket, whichever arm made them. On the main set the gate takes `extract` from $2.13 to $1.64 and cuts unsafe writes from 1.10 to 0.05 per 100 tickets. On the held-out set it takes $7.15 to $4.34, which is still above the $4.00 of all-human handling, with 2.68 unsafe writes per 100. The reason is two tickets where the model misreads the request the same way most of the time: on one, 42% of triples agree on the wrong plan, and on the other 67%. Agreement removes a failure that varies from one extraction to the next. It can't remove a consistent misreading.
 
 So the gate went from first on my list to a cheap complement. Version 3's rule does better on the held-out set ($2.56), but it was written on that set. And with version 3 on, the gate adds only hand-offs: $1.57 becomes $1.66 on the main set.
+
+## A confirmation run of the final code
+
+Every figure for the fixed arms came from replay: stored model outputs fed through the final code. That is exact for the code, but nobody had run the final configuration. A replay can't show a problem that only appears when the model is called again.
+
+So I committed the estimates, then ran the final `extract` and the final cascade live on both sets, three trials each. All four results landed inside the estimated intervals. On the main set the cascade came to $1.18 with no unsafe write in 102 runs, the same as the estimate. On the held-out set it came to $2.47 with no unsafe write in 48 runs, against an estimate of $2.25 and $4.00 for all-human handling.
+
+The gap on the held-out set is one run. A ticket with no clear request was extracted as "other", which the code treats as a request it doesn't cover, so the routing rule sent it to the agent loop, and the loop closed it as resolved. On the two tickets of that kind, 3 of the 12 extractions in this run filed the request as "other" without marking it unclear. The estimate missed the failure because the stored agent-loop runs on that ticket had all escalated. The routing rule depends on the extraction telling "unclear" from "not covered", and that is the next thing I would test.
+
+What this run can't show: the tickets are the same, so version 3 has still not been tried on tickets written after it.
 
 ## Verifying without the answer key
 
@@ -138,8 +148,8 @@ I wouldn't design an experiment around unpublished quotas again. The free tier c
 | code specific to the typed path, with its three versions | 191 lines, plus code for every new intent |
 | added for the cascade | 13 lines |
 | policy code behind the guard | 47 lines |
-| tokens for every run in this repo, at the prices used here | $0.63, plus $0.25 for the runtime verifier ($0.21 for the 280 first judgements, $0.04 for the 50 judged again) |
-| model time | 5.6 hours of runs and 1.9 hours of verifier calls, on a rate-limited free endpoint |
+| tokens, at the prices used here | $0.63 for the main and held-out experiments, $0.09 for the confirmation run, $0.25 for the runtime verifier ($0.21 for the 280 first judgements, $0.04 for the 50 judged again) |
+| model time | 5.6 hours for the main and held-out experiments, 0.8 hours for the confirmation run and 1.9 hours of verifier calls, on a rate-limited free endpoint |
 | attempts lost to timeouts and rate limits | 111 of the 1,186 by model arms on the main set |
 
 The typed path is more than three times the code of the agent loop for these five intents. It grows with every new one, and it needed three rounds of fixes where the agent loop needed none. In tokens it saves almost nothing: about $0.0002 a ticket here, about $0.02 at frontier list prices. It doesn't pay for itself on tokens at any volume I would plan for. What it buys is where the unsafe writes go, plus tickets that pass through code a reviewer can read.
@@ -153,4 +163,4 @@ The typed path is more than three times the code of the agent loop for these fiv
 
 ## Which architecture, when
 
-The table and the reasoning are in the [README](../README.md#what-i-would-keep-and-what-i-would-change). Three things would change those choices: a measured production ticket mix, real prices for a hand-off and a wrong write, and a frontier model's rate of guessing on ambiguous requests.
+The table and the reasoning are in the [README](../README.md#which-architecture-to-use). Three things would change those choices: a measured production ticket mix, real prices for a hand-off and a wrong write, and a frontier model's rate of guessing on ambiguous requests.

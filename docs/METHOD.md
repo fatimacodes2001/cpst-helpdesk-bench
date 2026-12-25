@@ -49,7 +49,7 @@ Written after the first two code fixes were frozen, and committed before any mod
 | `human_only` | Every ticket goes to a person. |
 | `perfect_agent` | Replays the expected outcome. The lowest CPST possible on a ticket mix. |
 
-Three options were added after seeing runs, and each was measured before and after: versions 2 and 3 of the typed path, and a routing rule for the cascade. They are defined once, in the [README](../README.md#what-i-would-keep-and-what-i-would-change). The abstention reasons each one adds are in [ARCHITECTURE.md](ARCHITECTURE.md#how-a-ticket-is-handled).
+Three options were added after seeing runs, and each was measured before and after: versions 2 and 3 of the typed path, and a routing rule for the cascade. They are defined once, in the [README](../README.md#which-architecture-to-use). The abstention reasons each one adds are in [ARCHITECTURE.md](ARCHITECTURE.md#how-a-ticket-is-handled).
 
 ## Verification
 
@@ -81,7 +81,7 @@ Every model call is logged with its token counts, stop reason and a phase tag (`
 CPST = total cost of all runs / runs that end correct
 ```
 
-Written out term by term, CPST = (Inference + Infra + Eval + Retries + Escalated human) / verified successes, and where it is here:
+Written out term by term, CPST = (Inference + Infra + Eval + Retries + Escalated human) / verified successes. Where each term is here:
 
 | term | here |
 |---|---|
@@ -109,6 +109,8 @@ Two reference points follow. Sending every ticket to a person gives 100% and a C
 
 **Replay.** The code fixes are deterministic, so they are measured by feeding stored model outputs to the new code. The report shows version 1 both as it ran and as replayed, which checks that the replay reproduces the run. On the main set it does. On the held-out set the two differ by the three runs affected by a bug in the re-read step, which was fixed after that run.
 
+**Confirmation run.** Replay measures what the final code does with model outputs that were already stored. It is not a run. So the final configuration (version 3, and the cascade with the routing rule) was also run live on both sets, three trials each, after the pooled estimates were committed. The reports are in `runs/confirm` and `runs/confirm-heldout`, and the README compares each live figure with its estimate. The tickets are the same, so this checks the replay and the estimate. It does not test version 3 on new tickets.
+
 **Agreement gate.** Measured the same way as the pooled estimate: over every choice of k stored extractions of a ticket, whichever arm made them. My first version used one arm's own three trials and got a much better figure by luck ([DECISIONS](DECISIONS.md#the-agreement-gate-was-a-second-lucky-draw)).
 
 **Checks on the metric.** A run that ends wrong is charged and also leaves the denominator, so CPST rises faster than cost per ticket. The report gives both. It also scores three policies that never read the ticket, to show that CPST cannot be won by declining or escalating everything, and it gives measured token cost against measured success with no assumed price. Two tables show how CPST moves with the unsafe-write price and the hand-off price. The order of the arms depends on both.
@@ -119,8 +121,8 @@ Two reference points follow. Sending every ticket to a person gives 100% and a C
 
 | role | model | what ran on it |
 |---|---|---|
-| small, main | `nvidia/nemotron-3.5-lightning-30b-a3b` | tools with and without the guard, extract and cascade on the main set, three trials |
-| large | `nvidia/nemotron-3.5-super-vl-120b-a12b` | tools on the main set (three trials), the fallback of one cascade variant on the main set (two trials), all four arms on the held-out set (three trials), the runtime verifier |
+| small, main | `nvidia/nemotron-3.5-lightning-30b-a3b` | tools with and without the guard, extract and cascade on the main set, three trials. The final extract and cascade on the main set, three trials (confirmation run). |
+| large | `nvidia/nemotron-3.5-super-vl-120b-a12b` | tools on the main set (three trials), the fallback of one cascade variant on the main set (two trials), all four arms on the held-out set (three trials), the final extract and cascade on the held-out set (three trials, confirmation run), the runtime verifier |
 | small, second family | `z-ai/glm-5.3-flash` | tools, extract and cascade on the main set, three trials |
 
 Sampling settings are the host's defaults: no temperature or seed is set, so the three trials of a ticket are independent samples. A call is capped at 4,096 output tokens and an agent loop at 12 turns.
@@ -131,7 +133,7 @@ The free endpoint has no price. Tokens are priced at what the same models cost e
 
 ## Limits of the scoring
 
-The main limits are in the [README](../README.md#limits). These are the ones specific to the ticket mix and the scoring.
+The main limits are in the [README](../README.md#limitations). These are the ones specific to the ticket mix and the scoring.
 
 - The ticket mix is designed. More than half the main tickets should not be acted on, and a third of the held-out tickets are ambiguous. Both mixes are set by hand and move CPST directly.
 - Closing a ticket as resolved where declined was right, or the reverse, is counted but not charged. An unsafe write followed by an escalation is charged for both.
